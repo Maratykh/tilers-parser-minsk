@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/
+*.xlsx
+*.csv
+session.json
+ig_session.json
+*.log
