@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import html
+import logging
 import math
+from datetime import datetime
 from pathlib import Path
 import pandas as pd
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -171,76 +173,89 @@ def export_records(records: list[ContactRecord], output_dir: Path, base_name: st
     df = _build_dataframe(records, omit_empty_website=True)
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
 
-    with pd.ExcelWriter(xlsx_path, engine="openpyxl") as writer:
-        sheet_name = "Плиточники Минск"
-        df.to_excel(writer, index=False, sheet_name=sheet_name)
-        ws = writer.sheets[sheet_name]
+    def _write_excel(target_path: Path) -> None:
+        with pd.ExcelWriter(target_path, engine="openpyxl") as writer:
+            sheet_name = "Плиточники Минск"
+            df.to_excel(writer, index=False, sheet_name=sheet_name)
+            ws = writer.sheets[sheet_name]
 
-        header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-        header_font = Font(bold=True, color="FFFFFF", size=11)
-        zebra_fill = PatternFill(start_color="F7F9FC", end_color="F7F9FC", fill_type="solid")
-        link_font = Font(color="0563C1", underline="single")
-        thin_side = Side(style="thin", color="D9E1F2")
-        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+            header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+            header_font = Font(bold=True, color="FFFFFF", size=11)
+            zebra_fill = PatternFill(start_color="F7F9FC", end_color="F7F9FC", fill_type="solid")
+            link_font = Font(color="0563C1", underline="single")
+            thin_side = Side(style="thin", color="D9E1F2")
+            cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
-        ws.row_dimensions[1].height = 28
+            ws.row_dimensions[1].height = 28
 
-        wrap_cols = {"Описание / Bio", "Все ссылки"}
-        link_cols = {"Ссылка"}
+            wrap_cols = {"Описание / Bio", "Все ссылки"}
+            link_cols = {"Ссылка"}
 
-        for col_idx, col_name in enumerate(df.columns, start=1):
-            cell = ws.cell(row=1, column=col_idx)
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
-            cell.border = cell_border
+            for col_idx, col_name in enumerate(df.columns, start=1):
+                cell = ws.cell(row=1, column=col_idx)
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+                cell.border = cell_border
 
-            # +7 accounts for AutoFilter dropdown arrow width so headers are never clipped
-            min_header_width = len(str(col_name)) + 7
-            max_val_len = 0
-            for row_idx in range(2, len(df) + 2):
-                c = ws.cell(row=row_idx, column=col_idx)
-                val_str = str(c.value) if c.value is not None else ""
-                max_val_len = max(max_val_len, len(val_str))
+                # +7 accounts for AutoFilter dropdown arrow width so headers are never clipped
+                min_header_width = len(str(col_name)) + 7
+                max_val_len = 0
+                for row_idx in range(2, len(df) + 2):
+                    c = ws.cell(row=row_idx, column=col_idx)
+                    val_str = str(c.value) if c.value is not None else ""
+                    max_val_len = max(max_val_len, len(val_str))
 
-                c.border = cell_border
-                if row_idx % 2 == 0:
-                    c.fill = zebra_fill
+                    c.border = cell_border
+                    if row_idx % 2 == 0:
+                        c.fill = zebra_fill
 
-                if col_name in wrap_cols:
-                    c.alignment = Alignment(vertical="top", wrap_text=True)
-                elif col_name in link_cols and val_str.startswith("http"):
-                    c.hyperlink = val_str
-                    c.font = link_font
-                    c.alignment = Alignment(vertical="top")
+                    if col_name in wrap_cols:
+                        c.alignment = Alignment(vertical="top", wrap_text=True)
+                    elif col_name in link_cols and val_str.startswith("http"):
+                        c.hyperlink = val_str
+                        c.font = link_font
+                        c.alignment = Alignment(vertical="top")
+                    else:
+                        c.alignment = Alignment(vertical="top")
+
+                if col_name == "Описание / Bio":
+                    col_width = 52
+                elif col_name == "Все ссылки":
+                    col_width = 36
+                elif col_name == "Ссылка":
+                    col_width = 34
                 else:
-                    c.alignment = Alignment(vertical="top")
+                    col_width = max(min_header_width, min(max_val_len + 4, 38))
 
-            if col_name == "Описание / Bio":
-                col_width = 52
-            elif col_name == "Все ссылки":
-                col_width = 36
-            elif col_name == "Ссылка":
-                col_width = 34
-            else:
-                col_width = max(min_header_width, min(max_val_len + 4, 38))
+                ws.column_dimensions[get_column_letter(col_idx)].width = col_width
 
-            ws.column_dimensions[get_column_letter(col_idx)].width = col_width
+            # Auto-calculate row heights for wrapped description lines
+            if "Описание / Bio" in df.columns:
+                desc_col_idx = list(df.columns).index("Описание / Bio") + 1
+                for row_idx in range(2, len(df) + 2):
+                    val = ws.cell(row=row_idx, column=desc_col_idx).value
+                    text_len = len(str(val)) if val else 0
+                    lines = max(1, min(8, math.ceil(text_len / 48)))
+                    ws.row_dimensions[row_idx].height = max(20, lines * 15 + 6)
 
-        # Auto-calculate row heights for wrapped description lines
-        if "Описание / Bio" in df.columns:
-            desc_col_idx = list(df.columns).index("Описание / Bio") + 1
-            for row_idx in range(2, len(df) + 2):
-                val = ws.cell(row=row_idx, column=desc_col_idx).value
-                text_len = len(str(val)) if val else 0
-                lines = max(1, min(8, math.ceil(text_len / 48)))
-                ws.row_dimensions[row_idx].height = max(20, lines * 15 + 6)
+            ws.freeze_panes = "A2"
+            if len(df.columns) > 0:
+                last_col = get_column_letter(len(df.columns))
+                last_row = max(len(df) + 1, 1)
+                ws.auto_filter.ref = f"A1:{last_col}{last_row}"
 
-        ws.freeze_panes = "A2"
-        if len(df.columns) > 0:
-            last_col = get_column_letter(len(df.columns))
-            last_row = max(len(df) + 1, 1)
-            ws.auto_filter.ref = f"A1:{last_col}{last_row}"
+    try:
+        _write_excel(xlsx_path)
+    except PermissionError:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        xlsx_path = output_dir / f"{base_name}_{stamp}.xlsx"
+        logging.getLogger("exporter").warning(
+            "Файл %s.xlsx заблокирован (возможно, открыт в Excel). Сохраняем в %s",
+            base_name,
+            xlsx_path.name,
+        )
+        _write_excel(xlsx_path)
 
     export_html_report(records, output_dir, base_name=base_name)
     return csv_path, xlsx_path
