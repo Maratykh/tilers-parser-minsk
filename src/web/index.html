@@ -191,10 +191,11 @@
   <header>
     <div class="brand">
       <span>🎯 LeadParser CRM</span>
-      <span class="tag">Минск и область • Без сайта</span>
+      <span class="tag" id="modeBadge">Минск и область • Без сайта</span>
       <button class="btn btn-dark btn-xs" id="shareUrlBtn" onclick="copyShareUrl()" title="Нажмите, чтобы скопировать ссылку для соседа по Wi-Fi">📡 Для соседа: ...</button>
     </div>
     <div class="header-actions">
+      <a class="btn btn-dark" id="workerDownloadBtn" href="/api/worker/installer.bat" title="Скачать 1-клик установщик, чтобы сосед мог парсить со своего ПК в общую базу">💻 Установщик для 2-го ПК</a>
       <button class="btn btn-dark" onclick="openSettings()">⚙ Шаблон сообщения и Telegram</button>
       <button class="btn btn-primary" onclick="downloadExcel()">📥 Скачать Excel</button>
     </div>
@@ -667,7 +668,15 @@
         const data = await resp.json();
         shareUrl = data.share_url || '';
         const btn = document.getElementById('shareUrlBtn');
-        if (shareUrl) btn.textContent = `📡 Для соседа: ${shareUrl}`;
+        const badge = document.getElementById('modeBadge');
+        const dlBtn = document.getElementById('workerDownloadBtn');
+        if (data.mode === 'worker') {
+          badge.textContent = `⚡ Воркер (парсит с этого ПК → ${data.master_url})`;
+          btn.style.display = 'none';
+          dlBtn.style.display = 'none';
+        } else {
+          if (shareUrl) btn.textContent = `📡 Для соседа: ${shareUrl}`;
+        }
       } catch (e) {}
     }
 

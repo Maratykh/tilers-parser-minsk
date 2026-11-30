@@ -108,6 +108,7 @@ class Settings:
     )
     delay_min: float = field(default_factory=lambda: float(os.getenv("REQUEST_DELAY_MIN", "2.0")))
     delay_max: float = field(default_factory=lambda: float(os.getenv("REQUEST_DELAY_MAX", "5.0")))
+    master_url: str = field(default_factory=lambda: os.getenv("MASTER_URL", "").strip().rstrip("/"))
     data_dir: Path = field(default_factory=lambda: BASE_DIR / "data")
     checkpoints_dir: Path = field(default_factory=lambda: BASE_DIR / "data" / "checkpoints")
     output_dir: Path = field(default_factory=lambda: BASE_DIR / "data" / "output")
