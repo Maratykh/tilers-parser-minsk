@@ -120,11 +120,19 @@ def run(
         adapter = adapter_map[src_key]
         console.rule(f"[bold cyan]Сбор: {src_key}[/bold cyan]")
         try:
-            items = adapter.collect(queries=SEARCH_QUERIES, limit=limit, seen_urls=seen_urls)
+            def _on_cli_record(rec: ContactRecord) -> None:
+                append_checkpoint(checkpoint_file, [rec])
+                if rec.source_url:
+                    seen_urls.add(rec.source_url)
+
+            items = adapter.collect(
+                queries=SEARCH_QUERIES,
+                limit=limit,
+                seen_urls=seen_urls,
+                on_record=_on_cli_record,
+            )
             collected_by_source[src_key] = len(items)
             new_records.extend(items)
-            append_checkpoint(checkpoint_file, items)
-            seen_urls.update(r.source_url for r in items if r.source_url)
             logger.info("Источник '%s': собрано %d записей (чекпоинт обновлён)", src_key, len(items))
         except Exception as exc:
             errors_by_source[src_key] = str(exc)

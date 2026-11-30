@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Callable
 from urllib.parse import quote
 
 from src.adapters.base import BaseAdapter
@@ -213,6 +214,7 @@ class YandexMapsAdapter(BaseAdapter):
         queries: list[str],
         limit: int | None = None,
         seen_urls: set[str] | None = None,
+        on_record: Callable[[ContactRecord], None] | None = None,
     ) -> list[ContactRecord]:
         try:
             from playwright.sync_api import sync_playwright
@@ -255,6 +257,8 @@ class YandexMapsAdapter(BaseAdapter):
                             rec = self._parse_org_card(page, org_url)
                             if rec is not None:
                                 records.append(rec)
+                                if on_record is not None:
+                                    on_record(rec)
                         except Exception as exc:
                             self.logger.warning("Ошибка парсинга карточки %s: %s", org_url, exc)
             finally:

@@ -199,38 +199,63 @@ def _run_scrape_job(req: ScrapeRequest) -> None:
     total_excluded = 0
     all_new_leads: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    cleared_old = False
+    expected_total = max(req.limit * total_sources, 1)
 
     try:
         for idx, src_key in enumerate(selected):
             with _scrape_lock:
                 _scrape_state["current_source"] = src_key
-                _scrape_state["progress"] = int((idx / total_sources) * 90) + 5
+                _scrape_state["progress"] = max(5, min(95, int((total_collected / expected_total) * 90) + 5))
                 _scrape_state["message"] = f"Сбор с площадки: {src_key}..."
 
-            adapter = adapter_map[src_key]
-            try:
-                items = adapter.collect(queries=queries, limit=req.limit, seen_urls=seen_urls)
-                total_collected += len(items)
-                seen_urls.update(r.source_url for r in items if r.source_url)
+            def _handle_record(rec) -> None:
+                nonlocal total_collected, total_inserted, total_merged, total_excluded, cleared_old
+                total_collected += 1
+                if rec.source_url:
+                    seen_urls.add(rec.source_url)
 
+                passes_site_filter = (not req.only_without_website) or (not (rec.website or "").strip())
+                mark_old = (not cleared_old) and passes_site_filter
                 res = db.upsert_records(
-                    items,
+                    [rec],
                     only_without_website=req.only_without_website,
-                    mark_previous_old=(idx == 0),
+                    mark_previous_old=mark_old,
                 )
+                if mark_old:
+                    cleared_old = True
+
                 total_inserted += res["inserted"]
                 total_merged += res["merged"]
                 total_excluded += res["excluded_with_site"]
                 all_new_leads.extend(res["new_leads"])
+
+                with _scrape_lock:
+                    _scrape_state["collected"] = total_collected
+                    _scrape_state["inserted"] = total_inserted
+                    _scrape_state["merged"] = total_merged
+                    _scrape_state["excluded_with_site"] = total_excluded
+                    _scrape_state["progress"] = max(5, min(95, int((total_collected / expected_total) * 90) + 5))
+                    _scrape_state["message"] = (
+                        f"Сбор ({src_key}): обработано {total_collected}, добавлено новых: {total_inserted}..."
+                    )
+
+                if settings.master_url and total_inserted > 0 and (total_inserted % 5 == 0):
+                    _trigger_async_sync()
+
+            adapter = adapter_map[src_key]
+            try:
+                adapter.collect(
+                    queries=queries,
+                    limit=req.limit,
+                    seen_urls=seen_urls,
+                    on_record=_handle_record,
+                )
             except Exception as exc:
                 logger.error("Ошибка источника %s: %s", src_key, exc)
                 errors[src_key] = str(exc)
 
             with _scrape_lock:
-                _scrape_state["collected"] = total_collected
-                _scrape_state["inserted"] = total_inserted
-                _scrape_state["merged"] = total_merged
-                _scrape_state["excluded_with_site"] = total_excluded
                 _scrape_state["errors"] = dict(errors)
 
         if settings.master_url:

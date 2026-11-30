@@ -4,6 +4,7 @@ import logging
 import random
 import time
 from abc import ABC, abstractmethod
+from typing import Callable
 
 from src.config import Settings
 from src.models import ContactRecord
@@ -28,6 +29,7 @@ class BaseAdapter(ABC):
         queries: list[str],
         limit: int | None = None,
         seen_urls: set[str] | None = None,
+        on_record: Callable[[ContactRecord], None] | None = None,
     ) -> list[ContactRecord]:
         """Collect raw/normalized ContactRecord items from the source."""
         raise NotImplementedError

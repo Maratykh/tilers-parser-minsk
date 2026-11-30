@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from typing import Callable
 
 from src.adapters.base import BaseAdapter
 from src.config import INSTAGRAM_HASHTAGS, SEARCH_QUERIES, Settings
@@ -62,6 +63,7 @@ class InstagramAdapter(BaseAdapter):
         queries: list[str],
         limit: int | None = None,
         seen_urls: set[str] | None = None,
+        on_record: Callable[[ContactRecord], None] | None = None,
     ) -> list[ContactRecord]:
         seen_urls = seen_urls or set()
         hashtags = [re.sub(r"[^a-zа-яё0-9_]", "", q.lstrip("#").lower()) for q in queries]
@@ -142,7 +144,10 @@ class InstagramAdapter(BaseAdapter):
                     rating_or_followers=f"{followers} подписчиков" if followers is not None else "",
                     source_url=profile_url,
                 )
-                records.append(enrich_and_normalize_record(rec))
+                norm_rec = enrich_and_normalize_record(rec)
+                records.append(norm_rec)
+                if on_record is not None:
+                    on_record(norm_rec)
 
             self.polite_sleep(multiplier=1.2)
 

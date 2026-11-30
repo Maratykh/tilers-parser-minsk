@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
@@ -154,6 +154,7 @@ class KufarAdapter(BaseAdapter):
         queries: list[str],
         limit: int | None = None,
         seen_urls: set[str] | None = None,
+        on_record: Callable[[ContactRecord], None] | None = None,
     ) -> list[ContactRecord]:
         seen_urls = seen_urls or set()
         session = self._build_session()
@@ -227,7 +228,10 @@ class KufarAdapter(BaseAdapter):
                         price=price_str,
                         source_url=ad_link,
                     )
-                    records.append(enrich_and_normalize_record(rec))
+                    norm_rec = enrich_and_normalize_record(rec)
+                    records.append(norm_rec)
+                    if on_record is not None:
+                        on_record(norm_rec)
 
                 self.polite_sleep(multiplier=0.8)
 

@@ -380,6 +380,7 @@
 
     let shareUrl = '';
     let isEditingNote = false;
+    let lastLiveCount = -1;
 
     function copyShareUrl() {
       if (shareUrl) copyText(shareUrl, `Ссылка скопирована: ${shareUrl}`);
@@ -621,8 +622,14 @@
 
       if (st.running) {
         document.getElementById('startBtn').disabled = true;
+        const liveCount = (st.inserted || 0) + (st.merged || 0);
+        if (liveCount !== lastLiveCount && !isEditingNote) {
+          lastLiveCount = liveCount;
+          loadLeads();
+        }
         pollTimer = setTimeout(pollScrapeStatus, 1000);
       } else {
+        lastLiveCount = -1;
         document.getElementById('startBtn').disabled = false;
         if (st.finished_at) loadLeads();
       }
