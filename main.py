@@ -9,7 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from src.adapters import InstagramAdapter, KufarAdapter, YandexMapsAdapter
+from src.adapters import InstagramAdapter, KufarAdapter, OnlinerAdapter, TwoGisAdapter, YandexMapsAdapter
 from src.config import SEARCH_QUERIES, Settings
 from src.deduplicator import (
     append_checkpoint,
@@ -90,10 +90,10 @@ def run(
     settings.ensure_dirs()
 
     selected = [s.strip().lower() for s in sources.split(",") if s.strip()]
-    valid_sources = {"yandex", "kufar", "instagram"}
+    valid_sources = {"yandex", "kufar", "instagram", "onliner", "2gis"}
     unknown = [s for s in selected if s not in valid_sources]
     if unknown:
-        console.print(f"[red]Неизвестные источники: {', '.join(unknown)}. Доступны: yandex, kufar, instagram[/red]")
+        console.print(f"[red]Неизвестные источники: {', '.join(unknown)}. Доступны: {', '.join(sorted(valid_sources))}[/red]")
         raise typer.Exit(code=2)
 
     checkpoint_file = settings.checkpoints_dir / "records.jsonl"
@@ -110,6 +110,8 @@ def run(
         "kufar": KufarAdapter(settings),
         "yandex": YandexMapsAdapter(settings),
         "instagram": InstagramAdapter(settings),
+        "onliner": OnlinerAdapter(settings),
+        "2gis": TwoGisAdapter(settings),
     }
 
     collected_by_source: dict[str, int] = {}

@@ -30,6 +30,7 @@ class BaseAdapter(ABC):
         limit: int | None = None,
         seen_urls: set[str] | None = None,
         on_record: Callable[[ContactRecord], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ContactRecord]:
         """Collect raw/normalized ContactRecord items from the source."""
         raise NotImplementedError

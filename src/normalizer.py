@@ -229,3 +229,63 @@ def filter_without_website(records: list[ContactRecord]) -> tuple[list[ContactRe
     """Keep only records that do not have an own website. Returns (kept, excluded_count)."""
     kept = [r for r in records if not (r.website or "").strip()]
     return kept, len(records) - len(kept)
+
+
+_CREW_OR_TURNKEY_KW = (
+    "бригада",
+    "под ключ",
+    "команда",
+    "студия",
+    "ооо",
+    "чуп",
+    "одо",
+    "зао",
+    "гарантия",
+    "договор",
+)
+
+
+def compute_lead_priority(
+    name: str = "",
+    entity_type: str = "",
+    phone_primary: str = "",
+    description: str = "",
+    rating_or_followers: str = "",
+    sources: list[str] | None = None,
+) -> tuple[str, str]:
+    """Score lead priority ('Горячий' vs 'Обычный') and return (priority, reason)."""
+    score = 0
+    reasons: list[str] = []
+    combined = f"{name} {description}".lower()
+    srcs = [s.lower() for s in (sources or [])]
+
+    if (phone_primary or "").strip():
+        score += 2
+        reasons.append("Есть телефон")
+
+    if any(kw in combined for kw in _CREW_OR_TURNKEY_KW) or entity_type == "компания":
+        score += 2
+        reasons.append("Бригада / под ключ")
+
+    is_promoted = "[продвигается на куфаре]" in combined
+    if is_promoted:
+        score += 2
+        reasons.append("Платное продвижение")
+
+    rev_match = re.search(r"(?:выполнил\s+(\d+)\s+заказ|(\d+)\s*(?:отзыв|оцен))", (rating_or_followers or "").lower())
+    orders_or_reviews = 0
+    if rev_match:
+        orders_or_reviews = int(rev_match.group(1) or rev_match.group(2) or 0)
+        if orders_or_reviews >= 10:
+            score += 2
+            reasons.append(f"{orders_or_reviews} заказов/отзывов")
+        elif orders_or_reviews >= 3:
+            score += 1
+            reasons.append(f"{orders_or_reviews} отзывов")
+
+    if "onliner" in srcs:
+        score += 1
+        reasons.append("Onliner")
+
+    is_hot = score >= 4 or is_promoted or orders_or_reviews >= 15
+    return ("Горячий" if is_hot else "Обычный", " • ".join(reasons))

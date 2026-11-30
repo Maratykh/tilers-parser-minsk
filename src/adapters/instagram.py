@@ -64,6 +64,7 @@ class InstagramAdapter(BaseAdapter):
         limit: int | None = None,
         seen_urls: set[str] | None = None,
         on_record: Callable[[ContactRecord], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ContactRecord]:
         seen_urls = seen_urls or set()
         hashtags = [re.sub(r"[^a-zа-яё0-9_]", "", q.lstrip("#").lower()) for q in queries]
@@ -90,7 +91,7 @@ class InstagramAdapter(BaseAdapter):
         per_tag_amount = max(10, (limit or 30))
 
         for tag in target_tags:
-            if limit is not None and len(records) >= limit:
+            if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                 break
             self.logger.info("Поиск Instagram по хештегу #%s ...", tag)
             try:
@@ -100,7 +101,7 @@ class InstagramAdapter(BaseAdapter):
                 continue
 
             for media in medias:
-                if limit is not None and len(records) >= limit:
+                if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                     break
                 user = getattr(media, "user", None)
                 if not user or not getattr(user, "username", None):

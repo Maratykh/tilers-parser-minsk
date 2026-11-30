@@ -14,6 +14,7 @@ from src.models import ContactRecord
 
 _PREFERRED_COLUMN_ORDER = [
     "Имя / Бригада",
+    "Приоритет",
     "Основной телефон",
     "Ссылка",
     "Регион / Район",
@@ -262,6 +263,8 @@ def export_crm_xlsx_bytes(leads: list[dict]) -> bytes:
                 all_source_urls=item["all_source_urls"],
                 collected_at=item["collected_at"],
                 is_new=item["is_new"],
+                priority=item.get("priority", "Обычный"),
+                priority_reason=item.get("priority_reason", ""),
             )
             row = rec.to_export_dict()
             row["Статус"] = item.get("crm_status", "Новый")

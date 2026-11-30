@@ -155,6 +155,7 @@ class KufarAdapter(BaseAdapter):
         limit: int | None = None,
         seen_urls: set[str] | None = None,
         on_record: Callable[[ContactRecord], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ContactRecord]:
         seen_urls = seen_urls or set()
         session = self._build_session()
@@ -166,10 +167,10 @@ class KufarAdapter(BaseAdapter):
         per_query_size = min(40, max(15, limit or 30))
 
         for query in queries:
-            if limit is not None and len(records) >= limit:
+            if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                 break
             for rgn in regions:
-                if limit is not None and len(records) >= limit:
+                if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                     break
                 self.logger.info("Поиск Kufar: '%s' (rgn=%s) ...", query, rgn)
                 ads = self._fetch_ads_api(session, query=query, rgn=rgn, size=per_query_size)
@@ -177,7 +178,7 @@ class KufarAdapter(BaseAdapter):
                     ads = self._fetch_ads_html_fallback(session, query=query)
 
                 for ad in ads:
-                    if limit is not None and len(records) >= limit:
+                    if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                         break
                     ad_id = str(ad.get("ad_id") or "")
                     if not ad_id or ad_id in seen_ad_ids:
@@ -205,6 +206,12 @@ class KufarAdapter(BaseAdapter):
                     if isinstance(price_raw, (int, float)) and price_raw > 0:
                         price_str = f"{price_raw / 100:.0f} BYN"
 
+                    paid_services = ad.get("paid_services") or {}
+                    is_promoted = bool(
+                        isinstance(paid_services, dict)
+                        and any(paid_services.values())
+                    )
+
                     self.polite_sleep(multiplier=0.5)
                     full_body, extra_phones = self._fetch_item_details(session, ad_id)
                     description = full_body or body_short or subject
@@ -217,6 +224,10 @@ class KufarAdapter(BaseAdapter):
                     if not is_minsk_or_region(region_str, description):
                         continue
 
+                    full_desc = f"{subject}. {description}".strip(". ")
+                    if is_promoted:
+                        full_desc = f"[Продвигается на Куфаре] {full_desc}"
+
                     rec = ContactRecord(
                         name=author_name,
                         entity_type="компания" if is_company else "частник",
@@ -224,7 +235,7 @@ class KufarAdapter(BaseAdapter):
                         phone_primary=extra_phones[0] if extra_phones else "",
                         phones_extra=extra_phones[1:] if len(extra_phones) > 1 else [],
                         region=region_str,
-                        description=f"{subject}. {description}".strip(". "),
+                        description=full_desc,
                         price=price_str,
                         source_url=ad_link,
                     )

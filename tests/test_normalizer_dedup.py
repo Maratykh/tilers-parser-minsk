@@ -201,3 +201,71 @@ def test_offline_two_way_sync(tmp_path: Path):
     assert m_c["crm_status"] == "Написал"
     assert m_c["assignee"] == "Кирилл"
     assert m_c["notes"] == "Офлайн заметка"
+
+
+def test_priority_scoring_and_blacklist(tmp_path: Path):
+    db = LeadsDatabase(tmp_path / "prio_bl.db")
+    hot_rec = enrich_and_normalize_record(
+        ContactRecord(
+            name="Бригада Мастеров",
+            entity_type="компания",
+            sources=["onliner"],
+            phone_primary="+375291002030",
+            description="Ремонт санузла под ключ в Минске",
+            rating_or_followers="5,0 Выполнил 42 заказа",
+            source_url="https://s.onliner.by/profiles/1001",
+        )
+    )
+    normal_rec = enrich_and_normalize_record(
+        ContactRecord(
+            name="Частник Вася",
+            entity_type="частник",
+            sources=["kufar"],
+            description="Укладка плитки",
+            source_url="https://www.kufar.by/item/1002",
+        )
+    )
+    res = db.upsert_records([normal_rec, hot_rec])
+    assert res["inserted"] == 2
+
+    leads = db.list_leads()
+    # Hot lead should be sorted first automatically
+    assert leads[0]["name"] == "Бригада Мастеров"
+    assert leads[0]["priority"] == "Горячий"
+    assert leads[1]["priority"] == "Обычный"
+
+    hot_only = db.list_leads(only_hot=True)
+    assert len(hot_only) == 1
+
+    # Blacklist hot_rec and verify it is ignored on future upserts
+    db.add_to_blacklist(lead_id=leads[0]["id"], reason="Посредник")
+    assert len(db.list_leads()) == 1
+    res_again = db.upsert_records([hot_rec])
+    assert res_again["inserted"] == 0
+    assert res_again["excluded_blacklisted"] == 1
+    assert len(db.list_leads()) == 1
+
+
+def test_niches_isolation_and_sorting(tmp_path: Path):
+    db = LeadsDatabase(tmp_path / "niches.db")
+    db.save_niche("Секонды", "секонд хенд, сток")
+    r_tiler = enrich_and_normalize_record(
+        ContactRecord(name="Андрей Плиточник", sources=["kufar"], phone_primary="+375291111111", source_url="https://kufar.by/1")
+    )
+    r_second = enrich_and_normalize_record(
+        ContactRecord(name="МегаХенд", sources=["yandex_maps"], phone_primary="", source_url="https://yandex.by/org/2")
+    )
+    db.upsert_records([r_tiler], niche="Плиточники")
+    db.upsert_records([r_second], niche="Секонды")
+
+    assert len(db.list_leads(niche="Плиточники")) == 1
+    assert len(db.list_leads(niche="Секонды")) == 1
+    assert db.list_leads(niche="Секонды")[0]["name"] == "МегаХенд"
+    assert len(db.list_leads(niche="")) == 2
+
+    # Sorting by name puts Андрей before МегаХенд
+    by_name = db.list_leads(sort_by="name")
+    assert by_name[0]["name"] == "Андрей Плиточник"
+    # Sorting by phone puts record with phone first
+    by_phone = db.list_leads(sort_by="phone")
+    assert by_phone[0]["phone_primary"] == "+375291111111"

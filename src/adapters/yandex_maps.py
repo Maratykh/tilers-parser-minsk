@@ -215,6 +215,7 @@ class YandexMapsAdapter(BaseAdapter):
         limit: int | None = None,
         seen_urls: set[str] | None = None,
         on_record: Callable[[ContactRecord], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ContactRecord]:
         try:
             from playwright.sync_api import sync_playwright
@@ -244,11 +245,11 @@ class YandexMapsAdapter(BaseAdapter):
             try:
                 per_query_max = max(5, limit or 20)
                 for query in queries:
-                    if limit is not None and len(records) >= limit:
+                    if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                         break
                     org_urls = self._collect_org_urls(page, query=query, max_urls=per_query_max)
                     for org_url in org_urls:
-                        if limit is not None and len(records) >= limit:
+                        if (should_stop and should_stop()) or (limit is not None and len(records) >= limit):
                             break
                         if org_url in visited_orgs or org_url in seen_urls:
                             continue

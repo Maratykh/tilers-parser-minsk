@@ -27,10 +27,13 @@ class ContactRecord(BaseModel):
         default_factory=lambda: datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
     )
     is_new: bool = True
+    priority: str = "Обычный"
+    priority_reason: str = ""
 
     def to_export_dict(self) -> dict[str, str]:
         return {
             "Имя / Бригада": self.name,
+            "Приоритет": self.priority,
             "Тип": self.entity_type,
             "Источники": ", ".join(self.sources),
             "Основной телефон": self.phone_primary,

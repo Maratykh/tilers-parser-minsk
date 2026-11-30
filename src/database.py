@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from src.models import ContactRecord
+from src.normalizer import compute_lead_priority, normalize_phone
 
 CRM_STATUSES: tuple[str, ...] = (
     "Новый",
@@ -29,7 +30,7 @@ def _now_str() -> str:
 
 
 class LeadsDatabase:
-    """SQLite storage, mini-CRM persistence, and offline-capable two-way sync."""
+    """SQLite storage, mini-CRM persistence, priority scoring, blacklist, and two-way sync."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -70,7 +71,10 @@ class LeadsDatabase:
                     is_new INTEGER NOT NULL DEFAULT 1,
                     updated_at TEXT NOT NULL DEFAULT '',
                     crm_updated_at TEXT NOT NULL DEFAULT '',
-                    is_deleted INTEGER NOT NULL DEFAULT 0
+                    is_deleted INTEGER NOT NULL DEFAULT 0,
+                    priority TEXT NOT NULL DEFAULT 'Обычный',
+                    priority_reason TEXT NOT NULL DEFAULT '',
+                    niche TEXT NOT NULL DEFAULT 'Плиточники'
                 )
                 """
             )
@@ -81,6 +85,45 @@ class LeadsDatabase:
                 conn.execute("ALTER TABLE leads ADD COLUMN crm_updated_at TEXT NOT NULL DEFAULT ''")
             if "is_deleted" not in cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0")
+            if "priority" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN priority TEXT NOT NULL DEFAULT 'Обычный'")
+            if "priority_reason" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN priority_reason TEXT NOT NULL DEFAULT ''")
+            if "niche" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN niche TEXT NOT NULL DEFAULT 'Плиточники'")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS niches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT UNIQUE NOT NULL,
+                    keywords TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            default_niches = [
+                ("Плиточники", "плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ"),
+                ("Секонды", "секонд хенд, секонд-хенд, сток одежды, комиссионный магазин"),
+            ]
+            for n_name, n_kw in default_niches:
+                conn.execute(
+                    "INSERT OR IGNORE INTO niches (name, keywords) VALUES (?, ?)",
+                    (n_name, n_kw),
+                )
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS blacklist (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    phone TEXT NOT NULL DEFAULT '',
+                    instagram TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    name TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
 
             conn.execute(
                 """
@@ -99,6 +142,24 @@ class LeadsDatabase:
                 conn.execute(
                     "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
                     (k, v),
+                )
+            conn.commit()
+
+            # Backfill priority for existing rows if needed
+            rows = conn.execute("SELECT * FROM leads WHERE priority_reason = ''").fetchall()
+            for r in rows:
+                d = self._row_to_dict(r)
+                prio, reason = compute_lead_priority(
+                    name=d["name"],
+                    entity_type=d["entity_type"],
+                    phone_primary=d["phone_primary"],
+                    description=d["description"],
+                    rating_or_followers=d["rating_or_followers"],
+                    sources=d["sources"],
+                )
+                conn.execute(
+                    "UPDATE leads SET priority = ?, priority_reason = ? WHERE id = ?",
+                    (prio, reason, d["id"]),
                 )
             conn.commit()
 
@@ -148,24 +209,170 @@ class LeadsDatabase:
             "updated_at": row["updated_at"],
             "crm_updated_at": row["crm_updated_at"] if "crm_updated_at" in keys else "",
             "is_deleted": bool(row["is_deleted"]) if "is_deleted" in keys else False,
+            "priority": row["priority"] if "priority" in keys else "Обычный",
+            "priority_reason": row["priority_reason"] if "priority_reason" in keys else "",
+            "niche": row["niche"] if "niche" in keys else "Плиточники",
         }
 
-    def get_known_urls(self) -> set[str]:
+    def list_niches(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            counts = {
+                r["niche"]: r["cnt"]
+                for r in conn.execute(
+                    "SELECT niche, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0 AND trim(website) = '' GROUP BY niche"
+                ).fetchall()
+            }
+            rows = conn.execute("SELECT id, name, keywords FROM niches ORDER BY id ASC").fetchall()
+            result = [{"id": r["id"], "name": r["name"], "keywords": r["keywords"], "count": counts.get(r["name"], 0)} for r in rows]
+            known_names = {r["name"] for r in result}
+            for n_name, cnt in counts.items():
+                if n_name and n_name not in known_names:
+                    result.append({"id": 0, "name": n_name, "keywords": "", "count": cnt})
+            return result
+
+    def save_niche(self, name: str, keywords: str = "") -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Название вкладки не может быть пустым")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO niches (name, keywords) VALUES (?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET keywords = CASE WHEN excluded.keywords != '' THEN excluded.keywords ELSE niches.keywords END",
+                (clean_name, keywords.strip()),
+            )
+            conn.commit()
+            row = conn.execute("SELECT id, name, keywords FROM niches WHERE name = ?", (clean_name,)).fetchone()
+            return {"id": row["id"], "name": row["name"], "keywords": row["keywords"]}
+
+    def delete_niche(self, name: str) -> bool:
+        clean_name = name.strip()
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM niches WHERE name = ?", (clean_name,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def _load_blacklist_sets(self, conn: sqlite3.Connection) -> tuple[set[str], set[str], set[str]]:
+        phones: set[str] = set()
+        igs: set[str] = set()
+        urls: set[str] = set()
+        for r in conn.execute("SELECT phone, instagram, source_url FROM blacklist").fetchall():
+            if r["phone"]:
+                phones.add(r["phone"])
+            if r["instagram"]:
+                igs.add(r["instagram"].lower())
+            if r["source_url"]:
+                urls.add(r["source_url"].split("?")[0].rstrip("/"))
+        return phones, igs, urls
+
+    @staticmethod
+    def _is_in_blacklist(
+        phones: list[str],
+        instagram: str,
+        urls: list[str],
+        bl_phones: set[str],
+        bl_igs: set[str],
+        bl_urls: set[str],
+    ) -> bool:
+        if any(p in bl_phones for p in phones if p):
+            return True
+        if instagram and instagram.lower() in bl_igs:
+            return True
+        for u in urls:
+            if u and u.split("?")[0].rstrip("/") in bl_urls:
+                return True
+        return False
+
+    def add_to_blacklist(
+        self,
+        lead_id: int | None = None,
+        phone: str = "",
+        instagram: str = "",
+        source_url: str = "",
+        name: str = "",
+        reason: str = "Чёрный список",
+    ) -> dict[str, Any]:
+        now_ts = _now_str()
+        phones_to_add: list[str] = []
+
+        with self._connect() as conn:
+            if lead_id is not None:
+                row = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+                if row:
+                    lead = self._row_to_dict(row)
+                    name = name or lead["name"]
+                    instagram = instagram or lead["instagram"]
+                    source_url = source_url or lead["source_url"]
+                    phones_to_add.extend([p for p in [lead["phone_primary"], *lead["phones_extra"]] if p])
+                    conn.execute(
+                        "UPDATE leads SET is_deleted = 1, updated_at = ?, crm_updated_at = ? WHERE id = ?",
+                        (now_ts, now_ts, lead_id),
+                    )
+
+            if phone:
+                norm_p = normalize_phone(phone) or phone.strip()
+                if norm_p and norm_p not in phones_to_add:
+                    phones_to_add.append(norm_p)
+
+            clean_url = source_url.split("?")[0].rstrip("/") if source_url else ""
+            primary_p = phones_to_add[0] if phones_to_add else ""
+
+            existing = conn.execute(
+                "SELECT * FROM blacklist WHERE (phone != '' AND phone = ?) OR (instagram != '' AND lower(instagram) = lower(?)) OR (source_url != '' AND source_url = ?)",
+                (primary_p, instagram, clean_url),
+            ).fetchone()
+            if existing:
+                conn.commit()
+                return dict(existing)
+
+            cur = conn.execute(
+                "INSERT INTO blacklist (phone, instagram, source_url, name, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (primary_p, instagram.strip(), clean_url, name.strip(), reason.strip(), now_ts),
+            )
+            # Also insert extra phones if lead had multiple numbers
+            for extra_p in phones_to_add[1:]:
+                conn.execute(
+                    "INSERT INTO blacklist (phone, instagram, source_url, name, reason, created_at) VALUES (?, '', '', ?, ?, ?)",
+                    (extra_p, name.strip(), reason.strip(), now_ts),
+                )
+            conn.commit()
+            created = conn.execute("SELECT * FROM blacklist WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(created)
+
+    def list_blacklist(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM blacklist ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def remove_from_blacklist(self, bl_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM blacklist WHERE id = ?", (bl_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def get_known_urls(self, niche: str = "") -> set[str]:
         urls: set[str] = set()
         with self._connect() as conn:
-            rows = conn.execute("SELECT source_url, all_source_urls FROM leads").fetchall()
+            if niche:
+                rows = conn.execute("SELECT source_url, all_source_urls FROM leads WHERE niche = ?", (niche,)).fetchall()
+            else:
+                rows = conn.execute("SELECT source_url, all_source_urls FROM leads").fetchall()
             for r in rows:
                 if r["source_url"]:
                     urls.add(r["source_url"])
                 for u in json.loads(r["all_source_urls"] or "[]"):
                     if u:
                         urls.add(u)
+            for r in conn.execute("SELECT source_url FROM blacklist WHERE source_url != ''").fetchall():
+                urls.add(r["source_url"])
         return urls
 
-    def clear_new_flags(self) -> None:
+    def clear_new_flags(self, niche: str = "") -> None:
         now_ts = _now_str()
         with self._connect() as conn:
-            conn.execute("UPDATE leads SET is_new = 0, crm_updated_at = ? WHERE is_new = 1", (now_ts,))
+            if niche:
+                conn.execute("UPDATE leads SET is_new = 0, crm_updated_at = ? WHERE is_new = 1 AND niche = ?", (now_ts, niche))
+            else:
+                conn.execute("UPDATE leads SET is_new = 0, crm_updated_at = ? WHERE is_new = 1", (now_ts,))
             conn.commit()
 
     @staticmethod
@@ -214,18 +421,26 @@ class LeadsDatabase:
         records: list[ContactRecord],
         only_without_website: bool = True,
         mark_previous_old: bool = False,
+        niche: str = "Плиточники",
     ) -> dict[str, Any]:
-        """Insert or merge newly scraped ContactRecords into SQLite. Preserves user's crm_status and notes."""
+        """Insert or merge newly scraped ContactRecords into SQLite within a niche, ignoring blacklisted items."""
         inserted = 0
         merged = 0
         excluded_with_site = 0
+        excluded_blacklisted = 0
         new_leads: list[dict[str, Any]] = []
+        clean_niche = (niche or "Плиточники").strip() or "Плиточники"
 
         with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO niches (name, keywords) VALUES (?, '')", (clean_niche,))
             if mark_previous_old and records:
-                conn.execute("UPDATE leads SET is_new = 0 WHERE is_new = 1")
+                conn.execute("UPDATE leads SET is_new = 0 WHERE is_new = 1 AND niche = ?", (clean_niche,))
 
-            existing = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
+            bl_phones, bl_igs, bl_urls = self._load_blacklist_sets(conn)
+            existing = [
+                self._row_to_dict(r)
+                for r in conn.execute("SELECT * FROM leads WHERE niche = ?", (clean_niche,)).fetchall()
+            ]
             by_id, phone_idx, ig_idx, url_idx = self._build_indexes(existing)
 
             for rec in records:
@@ -235,6 +450,10 @@ class LeadsDatabase:
 
                 rec_phones = [p for p in [rec.phone_primary, *rec.phones_extra] if p]
                 rec_urls = [u for u in [rec.source_url, *rec.all_source_urls] if u]
+                if self._is_in_blacklist(rec_phones, rec.instagram, rec_urls, bl_phones, bl_igs, bl_urls):
+                    excluded_blacklisted += 1
+                    continue
+
                 match_id = self._find_match(rec_phones, rec.instagram, rec_urls, phone_idx, ig_idx, url_idx)
                 now_ts = _now_str()
 
@@ -272,13 +491,24 @@ class LeadsDatabase:
                         elif len(base["description"]) < 600:
                             base["description"] = f"{base['description']} | {rec.description}"
 
+                    prio, prio_reason = compute_lead_priority(
+                        name=base["name"],
+                        entity_type=base["entity_type"],
+                        phone_primary=base["phone_primary"],
+                        description=base["description"],
+                        rating_or_followers=base["rating_or_followers"],
+                        sources=base["sources"],
+                    )
+                    base["priority"] = prio
+                    base["priority_reason"] = prio_reason
+
                     conn.execute(
                         """
                         UPDATE leads SET
                             name = ?, entity_type = ?, sources = ?, phone_primary = ?, phones_extra = ?,
                             instagram = ?, telegram = ?, viber_whatsapp = ?, website = ?, region = ?,
                             description = ?, price = ?, rating_or_followers = ?, source_url = ?,
-                            all_source_urls = ?, updated_at = ?
+                            all_source_urls = ?, updated_at = ?, priority = ?, priority_reason = ?
                         WHERE id = ?
                         """,
                         (
@@ -298,6 +528,8 @@ class LeadsDatabase:
                             base["source_url"],
                             json.dumps(base["all_source_urls"], ensure_ascii=False),
                             now_ts,
+                            prio,
+                            prio_reason,
                             match_id,
                         ),
                     )
@@ -309,14 +541,23 @@ class LeadsDatabase:
                         url_idx[u.split("?")[0].rstrip("/")] = match_id
                     merged += 1
                 else:
+                    prio, prio_reason = compute_lead_priority(
+                        name=rec.name,
+                        entity_type=rec.entity_type,
+                        phone_primary=rec.phone_primary,
+                        description=rec.description,
+                        rating_or_followers=rec.rating_or_followers,
+                        sources=rec.sources,
+                    )
                     cur = conn.execute(
                         """
                         INSERT INTO leads (
                             name, entity_type, sources, phone_primary, phones_extra,
                             instagram, telegram, viber_whatsapp, website, region,
                             description, price, rating_or_followers, source_url, all_source_urls,
-                            collected_at, crm_status, assignee, notes, is_new, updated_at, crm_updated_at, is_deleted
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Новый', '', '', 1, ?, '', 0)
+                            collected_at, crm_status, assignee, notes, is_new, updated_at, crm_updated_at,
+                            is_deleted, priority, priority_reason, niche
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Новый', '', '', 1, ?, '', 0, ?, ?, ?)
                         """,
                         (
                             rec.name,
@@ -336,6 +577,9 @@ class LeadsDatabase:
                             json.dumps(rec.all_source_urls, ensure_ascii=False),
                             rec.collected_at or now_ts,
                             now_ts,
+                            prio,
+                            prio_reason,
+                            clean_niche,
                         ),
                     )
                     new_id = cur.lastrowid
@@ -359,25 +603,51 @@ class LeadsDatabase:
             "inserted": inserted,
             "merged": merged,
             "excluded_with_site": excluded_with_site,
+            "excluded_blacklisted": excluded_blacklisted,
             "new_leads": new_leads,
         }
 
     def export_sync_payload(self) -> dict[str, Any]:
-        """Return all leads (including soft-deleted tombstones) and settings for two-way sync."""
+        """Return leads, niches, blacklist, and settings for two-way sync."""
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM leads ORDER BY id ASC").fetchall()
+            niche_rows = conn.execute("SELECT name, keywords FROM niches ORDER BY id ASC").fetchall()
             return {
                 "leads": [self._row_to_dict(r) for r in rows],
+                "niches": [{"name": r["name"], "keywords": r["keywords"]} for r in niche_rows],
+                "blacklist": self.list_blacklist(),
                 "settings": self.get_settings(),
             }
 
-    def apply_sync_payload(self, incoming_leads: list[dict[str, Any]], incoming_settings: dict[str, str] | None = None) -> dict[str, Any]:
-        """Merge remote leads & CRM edits using deduplication + Last-Write-Wins on crm_updated_at."""
+    def apply_sync_payload(
+        self,
+        incoming_leads: list[dict[str, Any]],
+        incoming_settings: dict[str, str] | None = None,
+        incoming_blacklist: list[dict[str, Any]] | None = None,
+        incoming_niches: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Merge remote leads, niches, CRM edits, and blacklist using dedup + Last-Write-Wins."""
         inserted = 0
         updated = 0
         new_leads: list[dict[str, Any]] = []
 
+        if incoming_niches:
+            for n in incoming_niches:
+                if n.get("name"):
+                    self.save_niche(n["name"], n.get("keywords", ""))
+
+        if incoming_blacklist:
+            for bl in incoming_blacklist:
+                self.add_to_blacklist(
+                    phone=bl.get("phone", ""),
+                    instagram=bl.get("instagram", ""),
+                    source_url=bl.get("source_url", ""),
+                    name=bl.get("name", ""),
+                    reason=bl.get("reason", "Чёрный список"),
+                )
+
         with self._connect() as conn:
+            bl_phones, bl_igs, bl_urls = self._load_blacklist_sets(conn)
             existing = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
             by_id, phone_idx, ig_idx, url_idx = self._build_indexes(existing)
 
@@ -385,6 +655,10 @@ class LeadsDatabase:
                 inc_phones = [p for p in [inc.get("phone_primary", ""), *(inc.get("phones_extra") or [])] if p]
                 inc_urls = [u for u in [inc.get("source_url", ""), *(inc.get("all_source_urls") or [])] if u]
                 inc_ig = inc.get("instagram", "") or ""
+
+                if self._is_in_blacklist(inc_phones, inc_ig, inc_urls, bl_phones, bl_igs, bl_urls):
+                    continue
+
                 match_id = self._find_match(inc_phones, inc_ig, inc_urls, phone_idx, ig_idx, url_idx)
                 now_ts = _now_str()
 
@@ -443,6 +717,14 @@ class LeadsDatabase:
                         changed = True
 
                     if changed:
+                        prio, prio_reason = compute_lead_priority(
+                            name=base["name"],
+                            entity_type=base["entity_type"],
+                            phone_primary=base["phone_primary"],
+                            description=base["description"],
+                            rating_or_followers=base["rating_or_followers"],
+                            sources=base["sources"],
+                        )
                         conn.execute(
                             """
                             UPDATE leads SET
@@ -450,7 +732,8 @@ class LeadsDatabase:
                                 instagram = ?, telegram = ?, viber_whatsapp = ?, website = ?, region = ?,
                                 description = ?, price = ?, rating_or_followers = ?, source_url = ?,
                                 all_source_urls = ?, crm_status = ?, assignee = ?, notes = ?,
-                                is_new = ?, updated_at = ?, crm_updated_at = ?, is_deleted = ?
+                                is_new = ?, updated_at = ?, crm_updated_at = ?, is_deleted = ?,
+                                priority = ?, priority_reason = ?
                             WHERE id = ?
                             """,
                             (
@@ -476,19 +759,32 @@ class LeadsDatabase:
                                 now_ts,
                                 base["crm_updated_at"],
                                 1 if base["is_deleted"] else 0,
+                                prio,
+                                prio_reason,
                                 match_id,
                             ),
                         )
                         updated += 1
                 else:
+                    prio, prio_reason = compute_lead_priority(
+                        name=inc.get("name", ""),
+                        entity_type=inc.get("entity_type", "неизвестно"),
+                        phone_primary=inc.get("phone_primary", ""),
+                        description=inc.get("description", ""),
+                        rating_or_followers=inc.get("rating_or_followers", ""),
+                        sources=inc.get("sources") or [],
+                    )
+                    inc_niche = (inc.get("niche") or "Плиточники").strip() or "Плиточники"
+                    conn.execute("INSERT OR IGNORE INTO niches (name, keywords) VALUES (?, '')", (inc_niche,))
                     cur = conn.execute(
                         """
                         INSERT INTO leads (
                             name, entity_type, sources, phone_primary, phones_extra,
                             instagram, telegram, viber_whatsapp, website, region,
                             description, price, rating_or_followers, source_url, all_source_urls,
-                            collected_at, crm_status, assignee, notes, is_new, updated_at, crm_updated_at, is_deleted
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            collected_at, crm_status, assignee, notes, is_new, updated_at, crm_updated_at,
+                            is_deleted, priority, priority_reason, niche
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             inc.get("name", ""),
@@ -514,6 +810,9 @@ class LeadsDatabase:
                             now_ts,
                             inc.get("crm_updated_at", ""),
                             1 if inc.get("is_deleted", False) else 0,
+                            prio,
+                            prio_reason,
+                            inc_niche,
                         ),
                     )
                     new_id = cur.lastrowid
@@ -541,10 +840,13 @@ class LeadsDatabase:
         self,
         only_new: bool = False,
         only_with_phone: bool = False,
+        only_hot: bool = False,
         entity_type: str = "",
         crm_status: str = "",
         assignee: str = "",
+        niche: str = "",
         search: str = "",
+        sort_by: str = "priority",
         only_without_website: bool = True,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = ["is_deleted = 0"]
@@ -552,10 +854,15 @@ class LeadsDatabase:
 
         if only_without_website:
             clauses.append("trim(website) = ''")
+        if niche:
+            clauses.append("niche = ?")
+            params.append(niche)
         if only_new:
             clauses.append("is_new = 1")
         if only_with_phone:
             clauses.append("trim(phone_primary) != ''")
+        if only_hot:
+            clauses.append("priority = 'Горячий'")
         if entity_type:
             clauses.append("entity_type = ?")
             params.append(entity_type)
@@ -569,8 +876,17 @@ class LeadsDatabase:
                 clauses.append("assignee = ?")
                 params.append(assignee)
 
+        order_map = {
+            "priority": "CASE WHEN priority = 'Горячий' THEN 0 ELSE 1 END ASC, is_new DESC, id DESC",
+            "newest": "is_new DESC, collected_at DESC, id DESC",
+            "phone": "CASE WHEN trim(phone_primary) != '' THEN 0 ELSE 1 END ASC, is_new DESC, id DESC",
+            "name": "lower(name) ASC, id DESC",
+            "status": "crm_status ASC, id DESC",
+        }
+        order_sql = order_map.get(sort_by, order_map["priority"])
+
         where_sql = f"WHERE {' AND '.join(clauses)}"
-        sql = f"SELECT * FROM leads {where_sql} ORDER BY is_new DESC, id DESC"
+        sql = f"SELECT * FROM leads {where_sql} ORDER BY {order_sql}"
 
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -636,28 +952,42 @@ class LeadsDatabase:
             conn.commit()
             return cur.rowcount > 0
 
-    def get_stats(self) -> dict[str, Any]:
+    def get_stats(self, niche: str = "") -> dict[str, Any]:
+        niche_clause = " AND niche = ?" if niche else ""
+        niche_params: tuple[Any, ...] = (niche,) if niche else ()
         with self._connect() as conn:
-            total = conn.execute("SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = ''").fetchone()[0]
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = ''{niche_clause}",
+                niche_params,
+            ).fetchone()[0]
             new_cnt = conn.execute(
-                "SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND is_new = 1"
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND is_new = 1{niche_clause}",
+                niche_params,
+            ).fetchone()[0]
+            hot_cnt = conn.execute(
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND priority = 'Горячий'{niche_clause}",
+                niche_params,
             ).fetchone()[0]
             phone_cnt = conn.execute(
-                "SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND trim(phone_primary) != ''"
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND trim(phone_primary) != ''{niche_clause}",
+                niche_params,
             ).fetchone()[0]
             rows = conn.execute(
-                "SELECT crm_status, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0 AND trim(website) = '' GROUP BY crm_status"
+                f"SELECT crm_status, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0 AND trim(website) = ''{niche_clause} GROUP BY crm_status",
+                niche_params,
             ).fetchall()
             by_status = {r["crm_status"]: r["cnt"] for r in rows}
+            bl_cnt = conn.execute("SELECT COUNT(*) FROM blacklist").fetchone()[0]
             return {
                 "total": total,
                 "new": new_cnt,
+                "hot": hot_cnt,
                 "with_phone": phone_cnt,
+                "blacklist": bl_cnt,
                 "by_status": by_status,
             }
 
     def migrate_from_jsonl(self, jsonl_path: Path, only_without_website: bool = True) -> int:
-        """One-time migration from legacy JSONL checkpoint if leads table is empty."""
         if not jsonl_path.exists():
             return 0
         with self._connect() as conn:

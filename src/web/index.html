@@ -155,6 +155,7 @@
     tr:hover td { background: #f8fafc; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
     .badge-new { background: #dcfce7; color: #166534; }
+    .badge-hot { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
     .badge-src { background: #e0e7ff; color: #1e40af; }
     .badge-type { background: #f1f5f9; color: #475569; }
     .phone-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-weight: 600; font-size: 13.5px; }
@@ -185,6 +186,16 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
     .muted { color: var(--muted); font-size: 12px; }
+    .tabs-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .tab-btn {
+      padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border);
+      background: #fff; color: #334155; font-size: 13px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: 0.15s;
+    }
+    .tab-btn:hover { background: #f8fafc; border-color: #94a3b8; }
+    .tab-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .tab-cnt { background: rgba(148,163,184,0.22); padding: 1px 7px; border-radius: 999px; font-size: 11.5px; }
+    .tab-btn.active .tab-cnt { background: rgba(255,255,255,0.2); color: #fff; }
   </style>
 </head>
 <body>
@@ -196,16 +207,22 @@
     </div>
     <div class="header-actions">
       <button class="btn btn-dark" id="syncNowBtn" style="display:none" onclick="syncNow()">🔄 Синхронизировать</button>
-      <a class="btn btn-dark" id="workerDownloadBtn" href="/api/worker/installer.bat" title="Скачать 1-клик установщик, чтобы сосед мог парсить со своего ПК в общую базу">💻 Установщик для 2-го ПК</a>
-      <button class="btn btn-dark" onclick="openSettings()">⚙ Шаблон сообщения и Telegram</button>
+      <button class="btn btn-dark" id="updateAppBtn" onclick="selfUpdate()" title="Скачать свежую версию кода и перезапустить без потери базы">⬇ Обновить программу</button>
+      <button class="btn btn-dark" onclick="openBlacklist()">🚫 ЧС (<span id="statBl">0</span>)</button>
+      <a class="btn btn-dark" id="workerDownloadBtn" href="/api/worker/installer.bat" title="Скачать 1-клик установщик, чтобы Кирилл мог парсить со своего ПК в общую базу">💻 Установщик для 2-го ПК</a>
+      <button class="btn btn-dark" onclick="openSettings()">⚙ Шаблон и Telegram</button>
       <button class="btn btn-primary" onclick="downloadExcel()">📥 Скачать Excel</button>
     </div>
   </header>
 
   <div class="container">
+    <!-- Вкладки (Ниши) -->
+    <div class="tabs-bar" id="tabsBar"></div>
+
     <!-- KPI -->
     <div class="stats-grid">
       <div class="stat-card"><div class="stat-label">Всего в базе</div><div class="stat-value" id="statTotal">0</div></div>
+      <div class="stat-card"><div class="stat-label">🔥 Горячие (в приоритете)</div><div class="stat-value" style="color:var(--red)" id="statHot">0</div></div>
       <div class="stat-card"><div class="stat-label">Новые (последний сбор)</div><div class="stat-value" style="color:var(--green)" id="statNew">0</div></div>
       <div class="stat-card"><div class="stat-label">С телефоном</div><div class="stat-value" style="color:var(--primary)" id="statPhone">0</div></div>
       <div class="stat-card"><div class="stat-label">Написал / В работе</div><div class="stat-value" style="color:var(--amber)" id="statWork">0</div></div>
@@ -224,6 +241,7 @@
           <input type="text" id="keywordsInput" value="плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ" />
           <div class="presets">
             <span class="preset-chip" onclick="setKeywords('плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ')">Плиточники</span>
+            <span class="preset-chip" onclick="setKeywords('секонд хенд, секонд-хенд, сток одежды, комиссионный магазин')">Секонды</span>
             <span class="preset-chip" onclick="setKeywords('сантехник, установка сантехники, разводка труб, монтаж отопления')">Сантехники</span>
             <span class="preset-chip" onclick="setKeywords('остекление балконов, утепление балкона, отделка лоджии')">Балконщики</span>
             <span class="preset-chip" onclick="setKeywords('натяжные потолки, монтаж потолков')">Потолки</span>
@@ -234,9 +252,12 @@
           <label class="field-label">Лимит записей на источник</label>
           <input type="number" id="limitInput" value="15" min="1" max="200" />
         </div>
-        <div>
-          <button class="btn btn-primary" id="startBtn" onclick="startScrape()" style="height: 38px; padding: 0 20px;">
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-primary" id="startBtn" onclick="startScrape()" style="height: 38px; padding: 0 18px;">
             ▶ Запустить сбор
+          </button>
+          <button class="btn btn-danger" id="cancelBtn" onclick="cancelScrape()" style="height: 38px; padding: 0 14px; display:none;">
+            ⏹ Отменить
           </button>
         </div>
       </div>
@@ -244,7 +265,9 @@
       <div class="checks-row">
         <strong>Источники:</strong>
         <label class="check-item"><input type="checkbox" id="srcKufar" checked /> Куфар (Услуги)</label>
+        <label class="check-item"><input type="checkbox" id="srcOnliner" checked /> Услуги Онлайнер</label>
         <label class="check-item"><input type="checkbox" id="srcYandex" checked /> Яндекс Карты</label>
+        <label class="check-item"><input type="checkbox" id="src2gis" /> 2ГИС</label>
         <label class="check-item"><input type="checkbox" id="srcInstagram" /> Instagram (из .env)</label>
         <span style="color:#cbd5e1">|</span>
         <label class="check-item"><input type="checkbox" id="chkNoWebsite" checked /> Только без собственного сайта</label>
@@ -267,6 +290,7 @@
         <div class="search-box">
           <input type="search" id="searchInput" placeholder="Поиск по имени, району, телефону, описанию или заметке..." oninput="debouncedLoad()" />
         </div>
+        <label class="check-item"><input type="checkbox" id="fltHot" onchange="loadLeads()" /> 🔥 Только горячие</label>
         <label class="check-item"><input type="checkbox" id="fltNew" onchange="loadLeads()" /> Только новые</label>
         <label class="check-item"><input type="checkbox" id="fltPhone" onchange="loadLeads()" /> Только с телефоном</label>
         <select id="fltType" onchange="loadLeads()">
@@ -288,6 +312,13 @@
           <option value="__unassigned__">Никто не взял</option>
           <option value="Марат">Взял: Марат</option>
           <option value="Кирилл">Взял: Кирилл</option>
+        </select>
+        <select id="fltSort" onchange="loadLeads()" title="Сортировка списка">
+          <option value="priority">🔥 По приоритету</option>
+          <option value="newest">🆕 Сначала новые</option>
+          <option value="phone">📞 Сначала с телефоном</option>
+          <option value="name">🔤 По алфавиту</option>
+          <option value="status">📌 По статусу</option>
         </select>
         <button class="btn btn-outline btn-xs" onclick="clearNewFlags()" title="Убрать значок «Новый» со всех текущих записей">Сбросить «Новые»</button>
       </div>
@@ -345,6 +376,22 @@
     </div>
   </div>
 
+  <!-- Модальное окно Чёрного списка -->
+  <div class="modal-backdrop" id="blacklistModal">
+    <div class="modal" style="max-width:720px;">
+      <div class="panel-title">
+        <span>🚫 Чёрный список (посредники, диспетчеры, отказы)</span>
+        <button class="btn btn-outline btn-xs" onclick="closeBlacklist()">✕</button>
+      </div>
+      <div style="display:flex; gap:8px; margin-bottom:12px;">
+        <input type="text" id="blPhoneInput" placeholder="+375291234567" style="max-width:180px;" />
+        <input type="text" id="blReasonInput" placeholder="Причина (например: Посредник)" />
+        <button class="btn btn-danger" onclick="addManualBlacklist()">Добавить</button>
+      </div>
+      <div id="blacklistItems" style="max-height:340px; overflow-y:auto; display:flex; flex-direction:column; gap:8px;"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -381,13 +428,61 @@
     let shareUrl = '';
     let isEditingNote = false;
     let lastLiveCount = -1;
+    let activeNiche = 'Плиточники';
+    let nichesList = [];
 
     function copyShareUrl() {
       if (shareUrl) copyText(shareUrl, `Ссылка скопирована: ${shareUrl}`);
     }
 
+    function renderTabs(niches) {
+      nichesList = niches || [];
+      const bar = document.getElementById('tabsBar');
+      const totalAll = nichesList.reduce((acc, n) => acc + (n.count || 0), 0);
+      const allBtn = `<button class="tab-btn ${activeNiche === '' ? 'active' : ''}" onclick="selectTab('')">Все <span class="tab-cnt">${totalAll}</span></button>`;
+      const nicheBtns = nichesList.map(n => `
+        <button class="tab-btn ${activeNiche === n.name ? 'active' : ''}" onclick="selectTab('${esc(n.name)}')">
+          ${esc(n.name)} <span class="tab-cnt">${n.count || 0}</span>
+        </button>
+      `).join('');
+      const addBtn = `<button class="tab-btn" style="border-style:dashed;" onclick="createTab()">+ Новая вкладка</button>`;
+      bar.innerHTML = allBtn + nicheBtns + addBtn;
+    }
+
+    function selectTab(name) {
+      activeNiche = name;
+      if (name) {
+        const found = nichesList.find(n => n.name === name);
+        if (found && found.keywords) {
+          document.getElementById('keywordsInput').value = found.keywords;
+        }
+      }
+      loadLeads();
+    }
+
+    async function createTab() {
+      const name = prompt('Название новой вкладки (например: Секонды, Автосервисы, Салоны):');
+      if (!name || !name.trim()) return;
+      const keywords = prompt(`Ключевые слова для «${name.trim()}» (через запятую):`, name.trim().toLowerCase());
+      if (keywords === null) return;
+      const resp = await fetch('/api/niches', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), keywords: keywords.trim() }),
+      });
+      if (resp.ok) {
+        activeNiche = name.trim();
+        if (keywords.trim()) document.getElementById('keywordsInput').value = keywords.trim();
+        showToast(`Создана вкладка «${activeNiche}»`);
+        loadLeads();
+      }
+    }
+
     function buildFilterParams() {
       const params = new URLSearchParams();
+      if (activeNiche) params.set('niche', activeNiche);
+      params.set('sort_by', document.getElementById('fltSort').value || 'priority');
+      if (document.getElementById('fltHot').checked) params.set('only_hot', 'true');
       if (document.getElementById('fltNew').checked) params.set('only_new', 'true');
       if (document.getElementById('fltPhone').checked) params.set('only_with_phone', 'true');
       const et = document.getElementById('fltType').value;
@@ -408,8 +503,10 @@
 
     function updateStats(stats) {
       document.getElementById('statTotal').textContent = stats.total || 0;
+      document.getElementById('statHot').textContent = stats.hot || 0;
       document.getElementById('statNew').textContent = stats.new || 0;
       document.getElementById('statPhone').textContent = stats.with_phone || 0;
+      document.getElementById('statBl').textContent = stats.blacklist || 0;
       const by = stats.by_status || {};
       const inWork = (by['Написал'] || 0) + (by['Думает'] || 0) + (by['Перезвонить'] || 0);
       document.getElementById('statWork').textContent = inWork;
@@ -421,6 +518,7 @@
       const resp = await fetch('/api/leads?' + params.toString());
       const data = await resp.json();
       statusesList = data.statuses || statusesList;
+      if (data.niches) renderTabs(data.niches);
       updateStats(data.stats || {});
       renderTable(data.leads || []);
     }
@@ -455,16 +553,20 @@
 
         const sourcesBadges = (lead.sources || []).map(s => `<span class="badge badge-src">${esc(s)}</span>`).join(' ');
         const newBadge = lead.is_new ? '<span class="badge badge-new">Новый</span>' : '';
+        const hotBadge = lead.priority === 'Горячий'
+          ? `<span class="badge badge-hot" title="${esc(lead.priority_reason || '')}">🔥 Горячий</span>`
+          : '';
 
         return `
           <tr id="row-${lead.id}">
             <td>
-              <div style="font-weight:700; margin-bottom:4px;">${esc(lead.name || 'Без названия')} ${newBadge}</div>
+              <div style="font-weight:700; margin-bottom:4px;">${esc(lead.name || 'Без названия')} ${hotBadge} ${newBadge}</div>
               <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:4px;">
                 <span class="badge badge-type">${esc(lead.entity_type)}</span>
                 ${sourcesBadges}
               </div>
               <div class="muted">📍 ${esc(lead.region || 'Минск')}</div>
+              ${lead.priority_reason ? `<div class="muted">${esc(lead.priority_reason)}</div>` : ''}
               ${lead.rating_or_followers ? `<div class="muted">⭐ ${esc(lead.rating_or_followers)}</div>` : ''}
             </td>
             <td>
@@ -506,6 +608,7 @@
             <td>
               <div style="display:flex; flex-direction:column; gap:6px;">
                 ${lead.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(lead.source_url)}" target="_blank">🔗 Карточка</a>` : ''}
+                <button class="btn btn-outline btn-xs" onclick="blacklistLead(${lead.id}, '${esc(lead.name)}')">🚫 В ЧС</button>
                 <button class="btn btn-danger btn-xs" onclick="deleteLead(${lead.id})">🗑 Удалить</button>
               </div>
             </td>
@@ -557,7 +660,8 @@
     }
 
     async function clearNewFlags() {
-      const resp = await fetch('/api/leads/clear-new', { method: 'POST' });
+      const url = activeNiche ? `/api/leads/clear-new?niche=${encodeURIComponent(activeNiche)}` : '/api/leads/clear-new';
+      const resp = await fetch(url, { method: 'POST' });
       if (resp.ok) {
         showToast('Отметки «Новый» сброшены');
         loadLeads();
@@ -572,16 +676,20 @@
     async function startScrape() {
       const sources = [];
       if (document.getElementById('srcKufar').checked) sources.push('kufar');
+      if (document.getElementById('srcOnliner').checked) sources.push('onliner');
       if (document.getElementById('srcYandex').checked) sources.push('yandex');
+      if (document.getElementById('src2gis').checked) sources.push('2gis');
       if (document.getElementById('srcInstagram').checked) sources.push('instagram');
       if (!sources.length) {
         alert('Выберите хотя бы один источник!');
         return;
       }
 
+      const targetNiche = activeNiche || 'Плиточники';
       const payload = {
         sources,
         keywords: document.getElementById('keywordsInput').value,
+        niche: targetNiche,
         limit: parseInt(document.getElementById('limitInput').value || '15', 10),
         only_without_website: document.getElementById('chkNoWebsite').checked,
         resume: document.getElementById('chkResume').checked,
@@ -600,8 +708,17 @@
       }
 
       document.getElementById('startBtn').disabled = true;
+      document.getElementById('cancelBtn').style.display = 'inline-flex';
       document.getElementById('progressWrap').classList.add('visible');
       pollScrapeStatus();
+    }
+
+    async function cancelScrape() {
+      const btn = document.getElementById('cancelBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Остановка...';
+      await fetch('/api/scrape/cancel', { method: 'POST' });
+      showToast('Останавливаем сбор, найденные контакты сохранены');
     }
 
     async function pollScrapeStatus() {
@@ -622,6 +739,7 @@
 
       if (st.running) {
         document.getElementById('startBtn').disabled = true;
+        document.getElementById('cancelBtn').style.display = 'inline-flex';
         const liveCount = (st.inserted || 0) + (st.merged || 0);
         if (liveCount !== lastLiveCount && !isEditingNote) {
           lastLiveCount = liveCount;
@@ -631,6 +749,10 @@
       } else {
         lastLiveCount = -1;
         document.getElementById('startBtn').disabled = false;
+        const cBtn = document.getElementById('cancelBtn');
+        cBtn.style.display = 'none';
+        cBtn.disabled = false;
+        cBtn.textContent = '⏹ Отменить';
         if (st.finished_at) loadLeads();
       }
     }
@@ -667,6 +789,88 @@
         closeSettings();
         showToast('Настройки сохранены!');
         loadLeads();
+      }
+    }
+
+    async function blacklistLead(id, name) {
+      const reason = prompt(`Добавить «${name}» в чёрный список? Укажите причину:`, 'Посредник / отказ');
+      if (reason === null) return;
+      const resp = await fetch('/api/blacklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lead_id: id, reason }),
+      });
+      if (resp.ok) {
+        showToast('Добавлено в чёрный список навсегда');
+        loadLeads();
+      }
+    }
+
+    async function openBlacklist() {
+      document.getElementById('blacklistModal').classList.add('open');
+      const resp = await fetch('/api/blacklist');
+      const data = await resp.json();
+      const box = document.getElementById('blacklistItems');
+      const items = data.items || [];
+      if (!items.length) {
+        box.innerHTML = '<div class="muted" style="padding:12px;">Чёрный список пуст.</div>';
+        return;
+      }
+      box.innerHTML = items.map(it => `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; border:1px solid var(--border); padding:8px 12px; border-radius:8px;">
+          <div>
+            <strong>${esc(it.name || it.phone || it.source_url)}</strong>
+            <div class="muted">${esc(it.phone || '')} ${esc(it.instagram || '')} ${esc(it.source_url || '')}</div>
+            <div class="muted">Причина: ${esc(it.reason || '—')}</div>
+          </div>
+          <button class="btn btn-outline btn-xs" onclick="removeBlacklist(${it.id})">Убрать</button>
+        </div>
+      `).join('');
+    }
+
+    function closeBlacklist() {
+      document.getElementById('blacklistModal').classList.remove('open');
+    }
+
+    async function addManualBlacklist() {
+      const phone = document.getElementById('blPhoneInput').value.trim();
+      const reason = document.getElementById('blReasonInput').value.trim() || 'Чёрный список';
+      if (!phone) return;
+      await fetch('/api/blacklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, reason }),
+      });
+      document.getElementById('blPhoneInput').value = '';
+      document.getElementById('blReasonInput').value = '';
+      openBlacklist();
+      loadLeads();
+    }
+
+    async function removeBlacklist(id) {
+      await fetch(`/api/blacklist/${id}`, { method: 'DELETE' });
+      openBlacklist();
+      loadLeads();
+    }
+
+    async function selfUpdate() {
+      const btn = document.getElementById('updateAppBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Обновление...';
+      try {
+        const resp = await fetch('/api/system/self-update', { method: 'POST' });
+        const data = await resp.json();
+        if (resp.ok && data.ok) {
+          showToast(`Обновлено (${data.updated_files} файлов) из ${data.source}. Перезапуск...`);
+          setTimeout(() => location.reload(), 3800);
+        } else {
+          alert(data.detail || 'Ошибка обновления');
+          btn.disabled = false;
+          btn.textContent = '⬇ Обновить программу';
+        }
+      } catch (e) {
+        showToast('Перезапуск сервера...');
+        setTimeout(() => location.reload(), 3500);
       }
     }
 
@@ -722,7 +926,9 @@
       pollScrapeStatus();
       // Auto-refresh every 8s so both partners see live updates (paused while editing a note)
       setInterval(() => {
-        if (!isEditingNote && !document.getElementById('settingsModal').classList.contains('open')) {
+        const modalsOpen = document.getElementById('settingsModal').classList.contains('open')
+          || document.getElementById('blacklistModal').classList.contains('open');
+        if (!isEditingNote && !modalsOpen) {
           loadNetworkInfo();
           loadLeads();
         }
