@@ -311,6 +311,21 @@ def api_export_xlsx(
 
 
 def _get_lan_ip() -> str:
+    # Prefer 192.168.x.x / 172.16-31.x.x local LAN addresses over VPN (e.g. 10.x.x.x)
+    candidates: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and not ip.startswith("169.254."):
+                candidates.append(ip)
+    except Exception:
+        pass
+    for prefix in ("192.168.", "172."):
+        for ip in candidates:
+            if ip.startswith(prefix):
+                return ip
+    if candidates:
+        return candidates[0]
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
