@@ -9,7 +9,7 @@ import threading
 import time
 import webbrowser
 import zipfile
-from pathlib import Path
+from contextlib import asynccontextmanager
 from typing import Any
 
 import requests
@@ -22,7 +22,6 @@ from src.adapters import InstagramAdapter, KufarAdapter, YandexMapsAdapter
 from src.config import BASE_DIR, SEARCH_QUERIES, Settings
 from src.database import CRM_STATUSES, LeadsDatabase
 from src.exporter import export_crm_xlsx_bytes
-from src.models import ContactRecord
 
 settings = Settings()
 settings.ensure_dirs()
@@ -49,8 +48,6 @@ if not settings.master_url:
     if migrated:
         logger.info("Импортировано %d записей из чекпоинта в SQLite (%s)", migrated, db.db_path)
 
-app = FastAPI(title="LeadParser CRM — Минск", version="2.1.0")
-
 _scrape_lock = threading.Lock()
 _scrape_state: dict[str, Any] = {
     "running": False,
@@ -64,6 +61,63 @@ _scrape_state: dict[str, Any] = {
     "errors": {},
     "finished_at": "",
 }
+
+_sync_lock = threading.Lock()
+_sync_state: dict[str, Any] = {
+    "master_online": False,
+    "last_sync_at": "",
+    "last_sync_error": "",
+}
+_stop_sync_event = threading.Event()
+
+
+def sync_with_master() -> dict[str, Any]:
+    """Perform offline-safe two-way sync with Master PC if MASTER_URL is configured."""
+    if not settings.master_url:
+        return {"ok": False, "reason": "not_worker"}
+
+    with _sync_lock:
+        try:
+            payload = db.export_sync_payload()
+            resp = requests.post(f"{settings.master_url}/api/sync", json=payload, timeout=10)
+            resp.raise_for_status()
+            remote = resp.json()
+            res = db.apply_sync_payload(
+                remote.get("leads") or [],
+                remote.get("settings"),
+            )
+            _sync_state["master_online"] = True
+            _sync_state["last_sync_at"] = time.strftime("%H:%M:%S")
+            _sync_state["last_sync_error"] = ""
+            return {"ok": True, "inserted": res["inserted"], "updated": res["updated"]}
+        except Exception as exc:
+            _sync_state["master_online"] = False
+            _sync_state["last_sync_error"] = str(exc)
+            return {"ok": False, "error": str(exc)}
+
+
+def _trigger_async_sync() -> None:
+    if settings.master_url:
+        threading.Thread(target=sync_with_master, daemon=True).start()
+
+
+def _background_sync_loop() -> None:
+    while not _stop_sync_event.is_set():
+        if settings.master_url:
+            sync_with_master()
+        _stop_sync_event.wait(15.0)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if settings.master_url:
+        _stop_sync_event.clear()
+        threading.Thread(target=_background_sync_loop, daemon=True).start()
+    yield
+    _stop_sync_event.set()
+
+
+app = FastAPI(title="LeadParser CRM — Минск", version="2.2.0", lifespan=lifespan)
 
 
 class ScrapeRequest(BaseModel):
@@ -88,29 +142,9 @@ class SettingsUpdateRequest(BaseModel):
     tg_chat_id: str | None = None
 
 
-class BulkUpsertRequest(BaseModel):
-    records: list[ContactRecord]
-    only_without_website: bool = True
-    mark_previous_old: bool = False
-
-
-def _master_request(method: str, path: str, **kwargs: Any) -> requests.Response:
-    url = f"{settings.master_url}{path}"
-    try:
-        resp = requests.request(method, url, timeout=20, **kwargs)
-    except requests.RequestException as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Главный ПК ({settings.master_url}) недоступен: {exc}",
-        ) from exc
-    if resp.status_code >= 400:
-        detail = resp.text
-        try:
-            detail = resp.json().get("detail", detail)
-        except Exception:
-            pass
-        raise HTTPException(status_code=resp.status_code, detail=detail)
-    return resp
+class SyncPayloadRequest(BaseModel):
+    leads: list[dict[str, Any]] = Field(default_factory=list)
+    settings: dict[str, str] | None = None
 
 
 def _send_telegram_notification(new_leads: list[dict[str, Any]]) -> None:
@@ -157,17 +191,7 @@ def _run_scrape_job(req: ScrapeRequest) -> None:
 
     selected = [s.lower().strip() for s in req.sources if s.lower().strip() in adapter_map]
     total_sources = max(len(selected), 1)
-
-    seen_urls: set[str] = set()
-    if req.resume:
-        if settings.master_url:
-            try:
-                r = _master_request("GET", "/api/leads/known-urls")
-                seen_urls = set(r.json().get("urls", []))
-            except Exception as exc:
-                logger.warning("Не удалось получить known-urls с главного ПК: %s", exc)
-        else:
-            seen_urls = db.get_known_urls()
+    seen_urls = db.get_known_urls() if req.resume else set()
 
     total_collected = 0
     total_inserted = 0
@@ -189,28 +213,15 @@ def _run_scrape_job(req: ScrapeRequest) -> None:
                 total_collected += len(items)
                 seen_urls.update(r.source_url for r in items if r.source_url)
 
-                if settings.master_url:
-                    resp = _master_request(
-                        "POST",
-                        "/api/leads/bulk-upsert",
-                        json={
-                            "records": [item.model_dump() for item in items],
-                            "only_without_website": req.only_without_website,
-                            "mark_previous_old": (idx == 0),
-                        },
-                    )
-                    res = resp.json()
-                else:
-                    res = db.upsert_records(
-                        items,
-                        only_without_website=req.only_without_website,
-                        mark_previous_old=(idx == 0),
-                    )
-                    all_new_leads.extend(res["new_leads"])
-
+                res = db.upsert_records(
+                    items,
+                    only_without_website=req.only_without_website,
+                    mark_previous_old=(idx == 0),
+                )
                 total_inserted += res["inserted"]
                 total_merged += res["merged"]
                 total_excluded += res["excluded_with_site"]
+                all_new_leads.extend(res["new_leads"])
             except Exception as exc:
                 logger.error("Ошибка источника %s: %s", src_key, exc)
                 errors[src_key] = str(exc)
@@ -222,7 +233,9 @@ def _run_scrape_job(req: ScrapeRequest) -> None:
                 _scrape_state["excluded_with_site"] = total_excluded
                 _scrape_state["errors"] = dict(errors)
 
-        if not settings.master_url:
+        if settings.master_url:
+            sync_with_master()
+        else:
             _send_telegram_notification(all_new_leads)
     finally:
         with _scrape_lock:
@@ -251,20 +264,6 @@ def api_list_leads(
     assignee: str = Query(""),
     search: str = Query(""),
 ) -> dict[str, Any]:
-    if settings.master_url:
-        return _master_request(
-            "GET",
-            "/api/leads",
-            params={
-                "only_new": only_new,
-                "only_with_phone": only_with_phone,
-                "entity_type": entity_type,
-                "crm_status": crm_status,
-                "assignee": assignee,
-                "search": search,
-            },
-        ).json()
-
     leads = db.list_leads(
         only_new=only_new,
         only_with_phone=only_with_phone,
@@ -277,34 +276,27 @@ def api_list_leads(
     return {"leads": leads, "stats": db.get_stats(), "statuses": list(CRM_STATUSES)}
 
 
-@app.get("/api/leads/known-urls")
-def api_known_urls() -> dict[str, list[str]]:
-    if settings.master_url:
-        return _master_request("GET", "/api/leads/known-urls").json()
-    return {"urls": sorted(db.get_known_urls())}
+@app.post("/api/sync")
+def api_sync_master(payload: SyncPayloadRequest) -> dict[str, Any]:
+    """Master endpoint: merges worker's offline changes/leads and returns full updated state."""
+    res = db.apply_sync_payload(payload.leads, payload.settings)
+    if res["new_leads"] and not settings.master_url:
+        _send_telegram_notification(res["new_leads"])
+    return db.export_sync_payload()
 
 
-@app.post("/api/leads/bulk-upsert")
-def api_bulk_upsert(payload: BulkUpsertRequest) -> dict[str, Any]:
-    if settings.master_url:
-        return _master_request("POST", "/api/leads/bulk-upsert", json=payload.model_dump()).json()
-    res = db.upsert_records(
-        payload.records,
-        only_without_website=payload.only_without_website,
-        mark_previous_old=payload.mark_previous_old,
-    )
-    _send_telegram_notification(res["new_leads"])
-    return {
-        "inserted": res["inserted"],
-        "merged": res["merged"],
-        "excluded_with_site": res["excluded_with_site"],
-    }
+@app.post("/api/sync/now")
+def api_sync_now() -> dict[str, Any]:
+    """Worker endpoint: manually trigger immediate two-way sync with Master PC."""
+    if not settings.master_url:
+        return {"ok": True, "mode": "master"}
+    result = sync_with_master()
+    result.update(api_network_info())
+    return result
 
 
 @app.patch("/api/leads/{lead_id}")
 def api_update_lead(lead_id: int, payload: LeadUpdateRequest) -> dict[str, Any]:
-    if settings.master_url:
-        return _master_request("PATCH", f"/api/leads/{lead_id}", json=payload.model_dump()).json()
     try:
         updated = db.update_lead(
             lead_id=lead_id,
@@ -317,40 +309,37 @@ def api_update_lead(lead_id: int, payload: LeadUpdateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="Контакт не найден")
+    _trigger_async_sync()
     return {"lead": updated, "stats": db.get_stats()}
 
 
 @app.delete("/api/leads/{lead_id}")
 def api_delete_lead(lead_id: int) -> dict[str, Any]:
-    if settings.master_url:
-        return _master_request("DELETE", f"/api/leads/{lead_id}").json()
     ok = db.delete_lead(lead_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Контакт не найден")
+    _trigger_async_sync()
     return {"deleted": True, "stats": db.get_stats()}
 
 
 @app.post("/api/leads/clear-new")
 def api_clear_new() -> dict[str, Any]:
-    if settings.master_url:
-        return _master_request("POST", "/api/leads/clear-new").json()
     db.clear_new_flags()
+    _trigger_async_sync()
     return {"ok": True, "stats": db.get_stats()}
 
 
 @app.get("/api/settings")
 def api_get_settings() -> dict[str, str]:
-    if settings.master_url:
-        return _master_request("GET", "/api/settings").json()
     return db.get_settings()
 
 
 @app.put("/api/settings")
 def api_save_settings(payload: SettingsUpdateRequest) -> dict[str, str]:
-    if settings.master_url:
-        return _master_request("PUT", "/api/settings", json=payload.model_dump()).json()
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
-    return db.save_settings(updates)
+    res = db.save_settings(updates)
+    _trigger_async_sync()
+    return res
 
 
 @app.post("/api/scrape/start")
@@ -394,25 +383,6 @@ def api_export_xlsx(
     assignee: str = Query(""),
     search: str = Query(""),
 ) -> Response:
-    if settings.master_url:
-        resp = _master_request(
-            "GET",
-            "/api/export/xlsx",
-            params={
-                "only_new": only_new,
-                "only_with_phone": only_with_phone,
-                "entity_type": entity_type,
-                "crm_status": crm_status,
-                "assignee": assignee,
-                "search": search,
-            },
-        )
-        return Response(
-            content=resp.content,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": resp.headers.get("Content-Disposition", 'attachment; filename="leads.xlsx"')},
-        )
-
     leads = db.list_leads(
         only_new=only_new,
         only_with_phone=only_with_phone,
@@ -458,7 +428,7 @@ _server_port = 8765
 
 
 @app.get("/api/network-info")
-def api_network_info() -> dict[str, str]:
+def api_network_info() -> dict[str, Any]:
     lan_ip = _get_lan_ip()
     return {
         "lan_ip": lan_ip,
@@ -466,6 +436,8 @@ def api_network_info() -> dict[str, str]:
         "share_url": f"http://{lan_ip}:{_server_port}",
         "mode": "worker" if settings.master_url else "master",
         "master_url": settings.master_url,
+        "master_online": _sync_state["master_online"],
+        "last_sync_at": _sync_state["last_sync_at"],
     }
 
 

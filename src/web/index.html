@@ -195,6 +195,7 @@
       <button class="btn btn-dark btn-xs" id="shareUrlBtn" onclick="copyShareUrl()" title="Нажмите, чтобы скопировать ссылку для соседа по Wi-Fi">📡 Для соседа: ...</button>
     </div>
     <div class="header-actions">
+      <button class="btn btn-dark" id="syncNowBtn" style="display:none" onclick="syncNow()">🔄 Синхронизировать</button>
       <a class="btn btn-dark" id="workerDownloadBtn" href="/api/worker/installer.bat" title="Скачать 1-клик установщик, чтобы сосед мог парсить со своего ПК в общую базу">💻 Установщик для 2-го ПК</a>
       <button class="btn btn-dark" onclick="openSettings()">⚙ Шаблон сообщения и Telegram</button>
       <button class="btn btn-primary" onclick="downloadExcel()">📥 Скачать Excel</button>
@@ -285,8 +286,8 @@
         <select id="fltAssignee" onchange="loadLeads()">
           <option value="">Все менеджеры</option>
           <option value="__unassigned__">Никто не взял</option>
-          <option value="Я">Взял: Я</option>
-          <option value="Сосед">Взял: Сосед</option>
+          <option value="Марат">Взял: Марат</option>
+          <option value="Кирилл">Взял: Кирилл</option>
         </select>
         <button class="btn btn-outline btn-xs" onclick="clearNewFlags()" title="Убрать значок «Новый» со всех текущих записей">Сбросить «Новые»</button>
       </div>
@@ -493,8 +494,8 @@
                 </select>
                 <select style="font-size:12px; padding:5px 8px;" onchange="updateAssignee(${lead.id}, this.value)">
                   <option value="" ${!lead.assignee ? 'selected' : ''}>👤 Не назначен</option>
-                  <option value="Я" ${lead.assignee === 'Я' ? 'selected' : ''}>👤 Взял: Я</option>
-                  <option value="Сосед" ${lead.assignee === 'Сосед' ? 'selected' : ''}>👤 Взял: Сосед</option>
+                  <option value="Марат" ${lead.assignee === 'Марат' ? 'selected' : ''}>👤 Взял: Марат</option>
+                  <option value="Кирилл" ${lead.assignee === 'Кирилл' ? 'selected' : ''}>👤 Взял: Кирилл</option>
                 </select>
               </div>
             </td>
@@ -662,6 +663,27 @@
       }
     }
 
+    async function syncNow() {
+      const btn = document.getElementById('syncNowBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Синхронизация...';
+      try {
+        const resp = await fetch('/api/sync/now', { method: 'POST' });
+        const data = await resp.json();
+        if (data.ok) {
+          showToast(`Синхронизировано! Новых: ${data.inserted || 0}, обновлено: ${data.updated || 0}`);
+          await loadLeads();
+          await loadSettings();
+        } else {
+          showToast('Главный ПК сейчас не в сети — данные сохранены локально');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 Синхронизировать';
+        loadNetworkInfo();
+      }
+    }
+
     async function loadNetworkInfo() {
       try {
         const resp = await fetch('/api/network-info');
@@ -670,10 +692,16 @@
         const btn = document.getElementById('shareUrlBtn');
         const badge = document.getElementById('modeBadge');
         const dlBtn = document.getElementById('workerDownloadBtn');
+        const syncBtn = document.getElementById('syncNowBtn');
         if (data.mode === 'worker') {
-          badge.textContent = `⚡ Воркер (парсит с этого ПК → ${data.master_url})`;
+          if (data.master_online) {
+            badge.textContent = `🟢 Воркер • Синхр. с главным ПК (${data.last_sync_at || 'ок'})`;
+          } else {
+            badge.textContent = `🟡 Воркер • Автономно (главный ПК офлайн)`;
+          }
           btn.style.display = 'none';
           dlBtn.style.display = 'none';
+          syncBtn.style.display = 'inline-flex';
         } else {
           if (shareUrl) btn.textContent = `📡 Для соседа: ${shareUrl}`;
         }
@@ -688,6 +716,7 @@
       // Auto-refresh every 8s so both partners see live updates (paused while editing a note)
       setInterval(() => {
         if (!isEditingNote && !document.getElementById('settingsModal').classList.contains('open')) {
+          loadNetworkInfo();
           loadLeads();
         }
       }, 8000);

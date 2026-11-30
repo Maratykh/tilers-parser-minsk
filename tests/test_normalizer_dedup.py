@@ -155,3 +155,49 @@ def test_sqlite_crm_upsert_and_xlsx_bytes(tmp_path: Path):
 
     xlsx_bytes = export_crm_xlsx_bytes([again])
     assert len(xlsx_bytes) > 1000
+
+
+def test_offline_two_way_sync(tmp_path: Path):
+    import time
+
+    master = LeadsDatabase(tmp_path / "master.db")
+    worker = LeadsDatabase(tmp_path / "worker.db")
+
+    # Master scrapes lead A; Worker scrapes lead B offline, and both scrape lead C
+    lead_a = enrich_and_normalize_record(
+        ContactRecord(name="Мастер А", sources=["kufar"], phone_primary="+375291111111", source_url="https://kufar.by/item/1")
+    )
+    lead_c1 = enrich_and_normalize_record(
+        ContactRecord(name="Мастер С", sources=["kufar"], phone_primary="+375293333333", source_url="https://kufar.by/item/3")
+    )
+    master.upsert_records([lead_a, lead_c1])
+
+    lead_b = enrich_and_normalize_record(
+        ContactRecord(name="Мастер Б", sources=["yandex_maps"], phone_primary="+375292222222", source_url="https://yandex.by/maps/org/2")
+    )
+    lead_c2 = enrich_and_normalize_record(
+        ContactRecord(name="Мастер С", sources=["yandex_maps"], phone_primary="+375293333333", source_url="https://yandex.by/maps/org/3")
+    )
+    worker.upsert_records([lead_b, lead_c2])
+
+    # Worker edits lead C offline later than Master
+    time.sleep(1.1)
+    c_worker_id = [l["id"] for l in worker.list_leads() if l["phone_primary"] == "+375293333333"][0]
+    worker.update_lead(c_worker_id, crm_status="Написал", assignee="Кирилл", notes="Офлайн заметка")
+
+    # Sync: Worker -> Master -> Worker
+    w_payload = worker.export_sync_payload()
+    master.apply_sync_payload(w_payload["leads"], w_payload["settings"])
+    m_payload = master.export_sync_payload()
+    worker.apply_sync_payload(m_payload["leads"], m_payload["settings"])
+
+    m_leads = master.list_leads()
+    w_leads = worker.list_leads()
+    assert len(m_leads) == 3
+    assert len(w_leads) == 3
+
+    m_c = [l for l in m_leads if l["phone_primary"] == "+375293333333"][0]
+    assert set(m_c["sources"]) == {"kufar", "yandex_maps"}
+    assert m_c["crm_status"] == "Написал"
+    assert m_c["assignee"] == "Кирилл"
+    assert m_c["notes"] == "Офлайн заметка"

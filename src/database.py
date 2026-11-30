@@ -29,7 +29,7 @@ def _now_str() -> str:
 
 
 class LeadsDatabase:
-    """SQLite storage and mini-CRM persistence for collected leads."""
+    """SQLite storage, mini-CRM persistence, and offline-capable two-way sync."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -67,14 +67,20 @@ class LeadsDatabase:
                     assignee TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
                     is_new INTEGER NOT NULL DEFAULT 1,
-                    updated_at TEXT NOT NULL DEFAULT ''
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    crm_updated_at TEXT NOT NULL DEFAULT '',
+                    is_deleted INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
-            # Safe migration for existing databases
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
             if "assignee" not in cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")
+            if "crm_updated_at" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN crm_updated_at TEXT NOT NULL DEFAULT ''")
+            if "is_deleted" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0")
+
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS app_settings (
@@ -115,6 +121,7 @@ class LeadsDatabase:
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        keys = row.keys()
         return {
             "id": row["id"],
             "name": row["name"],
@@ -134,10 +141,12 @@ class LeadsDatabase:
             "all_source_urls": json.loads(row["all_source_urls"] or "[]"),
             "collected_at": row["collected_at"],
             "crm_status": row["crm_status"],
-            "assignee": row["assignee"] if "assignee" in row.keys() else "",
+            "assignee": row["assignee"] if "assignee" in keys else "",
             "notes": row["notes"],
             "is_new": bool(row["is_new"]),
             "updated_at": row["updated_at"],
+            "crm_updated_at": row["crm_updated_at"] if "crm_updated_at" in keys else "",
+            "is_deleted": bool(row["is_deleted"]) if "is_deleted" in keys else False,
         }
 
     def get_known_urls(self) -> set[str]:
@@ -153,9 +162,51 @@ class LeadsDatabase:
         return urls
 
     def clear_new_flags(self) -> None:
+        now_ts = _now_str()
         with self._connect() as conn:
-            conn.execute("UPDATE leads SET is_new = 0 WHERE is_new = 1")
+            conn.execute("UPDATE leads SET is_new = 0, crm_updated_at = ? WHERE is_new = 1", (now_ts,))
             conn.commit()
+
+    @staticmethod
+    def _build_indexes(existing: list[dict[str, Any]]) -> tuple[dict[int, dict[str, Any]], dict[str, int], dict[str, int], dict[str, int]]:
+        by_id: dict[int, dict[str, Any]] = {}
+        phone_idx: dict[str, int] = {}
+        ig_idx: dict[str, int] = {}
+        url_idx: dict[str, int] = {}
+
+        for item in existing:
+            by_id[item["id"]] = item
+            for p in [item["phone_primary"], *item["phones_extra"]]:
+                if p:
+                    phone_idx[p] = item["id"]
+            if item["instagram"]:
+                ig_idx[item["instagram"].lower()] = item["id"]
+            for u in [item["source_url"], *item["all_source_urls"]]:
+                if u:
+                    url_idx[u.split("?")[0].rstrip("/")] = item["id"]
+
+        return by_id, phone_idx, ig_idx, url_idx
+
+    @staticmethod
+    def _find_match(
+        phones: list[str],
+        instagram: str,
+        urls: list[str],
+        phone_idx: dict[str, int],
+        ig_idx: dict[str, int],
+        url_idx: dict[str, int],
+    ) -> int | None:
+        for p in phones:
+            if p and p in phone_idx:
+                return phone_idx[p]
+        if instagram and instagram.lower() in ig_idx:
+            return ig_idx[instagram.lower()]
+        for u in urls:
+            if u:
+                norm_u = u.split("?")[0].rstrip("/")
+                if norm_u in url_idx:
+                    return url_idx[norm_u]
+        return None
 
     def upsert_records(
         self,
@@ -163,7 +214,7 @@ class LeadsDatabase:
         only_without_website: bool = True,
         mark_previous_old: bool = False,
     ) -> dict[str, Any]:
-        """Insert or merge records into SQLite. Preserves user's crm_status and notes."""
+        """Insert or merge newly scraped ContactRecords into SQLite. Preserves user's crm_status and notes."""
         inserted = 0
         merged = 0
         excluded_with_site = 0
@@ -173,65 +224,35 @@ class LeadsDatabase:
             if mark_previous_old and records:
                 conn.execute("UPDATE leads SET is_new = 0 WHERE is_new = 1")
 
-            existing_rows = conn.execute("SELECT * FROM leads").fetchall()
-            existing = [self._row_to_dict(r) for r in existing_rows]
-
-            phone_idx: dict[str, int] = {}
-            ig_idx: dict[str, int] = {}
-            url_idx: dict[str, int] = {}
-
-            def _index_lead(lead: dict[str, Any]) -> None:
-                lid = lead["id"]
-                for p in [lead["phone_primary"], *lead["phones_extra"]]:
-                    if p:
-                        phone_idx[p] = lid
-                if lead["instagram"]:
-                    ig_idx[lead["instagram"].lower()] = lid
-                for u in [lead["source_url"], *lead["all_source_urls"]]:
-                    if u:
-                        url_idx[u.split("?")[0].rstrip("/")] = lid
-
-            by_id: dict[int, dict[str, Any]] = {}
-            for item in existing:
-                by_id[item["id"]] = item
-                _index_lead(item)
+            existing = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
+            by_id, phone_idx, ig_idx, url_idx = self._build_indexes(existing)
 
             for rec in records:
                 if only_without_website and (rec.website or "").strip():
                     excluded_with_site += 1
                     continue
 
-                match_id: int | None = None
                 rec_phones = [p for p in [rec.phone_primary, *rec.phones_extra] if p]
-                for p in rec_phones:
-                    if p in phone_idx:
-                        match_id = phone_idx[p]
-                        break
-                if match_id is None and rec.instagram and rec.instagram.lower() in ig_idx:
-                    match_id = ig_idx[rec.instagram.lower()]
-                if match_id is None:
-                    for u in [rec.source_url, *rec.all_source_urls]:
-                        if u:
-                            norm_u = u.split("?")[0].rstrip("/")
-                            if norm_u in url_idx:
-                                match_id = url_idx[norm_u]
-                                break
-
+                rec_urls = [u for u in [rec.source_url, *rec.all_source_urls] if u]
+                match_id = self._find_match(rec_phones, rec.instagram, rec_urls, phone_idx, ig_idx, url_idx)
                 now_ts = _now_str()
 
                 if match_id is not None and match_id in by_id:
                     base = by_id[match_id]
+                    if base.get("is_deleted"):
+                        continue
+
                     for s in rec.sources:
                         if s and s not in base["sources"]:
                             base["sources"].append(s)
-                    for u in [rec.source_url, *rec.all_source_urls]:
-                        if u and u not in base["all_source_urls"]:
+                    for u in rec_urls:
+                        if u not in base["all_source_urls"]:
                             base["all_source_urls"].append(u)
                     if not base["source_url"] and rec.source_url:
                         base["source_url"] = rec.source_url
 
                     all_phones: list[str] = []
-                    for p in [base["phone_primary"], *base["phones_extra"], rec.phone_primary, *rec.phones_extra]:
+                    for p in [base["phone_primary"], *base["phones_extra"], *rec_phones]:
                         if p and p not in all_phones:
                             all_phones.append(p)
                     base["phone_primary"] = all_phones[0] if all_phones else ""
@@ -279,7 +300,12 @@ class LeadsDatabase:
                             match_id,
                         ),
                     )
-                    _index_lead(base)
+                    for p in all_phones:
+                        phone_idx[p] = match_id
+                    if base["instagram"]:
+                        ig_idx[base["instagram"].lower()] = match_id
+                    for u in base["all_source_urls"]:
+                        url_idx[u.split("?")[0].rstrip("/")] = match_id
                     merged += 1
                 else:
                     cur = conn.execute(
@@ -288,8 +314,8 @@ class LeadsDatabase:
                             name, entity_type, sources, phone_primary, phones_extra,
                             instagram, telegram, viber_whatsapp, website, region,
                             description, price, rating_or_followers, source_url, all_source_urls,
-                            collected_at, crm_status, notes, is_new, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Новый', '', 1, ?)
+                            collected_at, crm_status, assignee, notes, is_new, updated_at, crm_updated_at, is_deleted
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Новый', '', '', 1, ?, '', 0)
                         """,
                         (
                             rec.name,
@@ -315,7 +341,14 @@ class LeadsDatabase:
                     new_row = conn.execute("SELECT * FROM leads WHERE id = ?", (new_id,)).fetchone()
                     new_dict = self._row_to_dict(new_row)
                     by_id[new_id] = new_dict
-                    _index_lead(new_dict)
+                    for p in [new_dict["phone_primary"], *new_dict["phones_extra"]]:
+                        if p:
+                            phone_idx[p] = new_id
+                    if new_dict["instagram"]:
+                        ig_idx[new_dict["instagram"].lower()] = new_id
+                    for u in [new_dict["source_url"], *new_dict["all_source_urls"]]:
+                        if u:
+                            url_idx[u.split("?")[0].rstrip("/")] = new_id
                     new_leads.append(new_dict)
                     inserted += 1
 
@@ -328,6 +361,181 @@ class LeadsDatabase:
             "new_leads": new_leads,
         }
 
+    def export_sync_payload(self) -> dict[str, Any]:
+        """Return all leads (including soft-deleted tombstones) and settings for two-way sync."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM leads ORDER BY id ASC").fetchall()
+            return {
+                "leads": [self._row_to_dict(r) for r in rows],
+                "settings": self.get_settings(),
+            }
+
+    def apply_sync_payload(self, incoming_leads: list[dict[str, Any]], incoming_settings: dict[str, str] | None = None) -> dict[str, Any]:
+        """Merge remote leads & CRM edits using deduplication + Last-Write-Wins on crm_updated_at."""
+        inserted = 0
+        updated = 0
+        new_leads: list[dict[str, Any]] = []
+
+        with self._connect() as conn:
+            existing = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
+            by_id, phone_idx, ig_idx, url_idx = self._build_indexes(existing)
+
+            for inc in incoming_leads:
+                inc_phones = [p for p in [inc.get("phone_primary", ""), *(inc.get("phones_extra") or [])] if p]
+                inc_urls = [u for u in [inc.get("source_url", ""), *(inc.get("all_source_urls") or [])] if u]
+                inc_ig = inc.get("instagram", "") or ""
+                match_id = self._find_match(inc_phones, inc_ig, inc_urls, phone_idx, ig_idx, url_idx)
+                now_ts = _now_str()
+
+                if match_id is not None and match_id in by_id:
+                    base = by_id[match_id]
+                    changed = False
+
+                    for s in inc.get("sources") or []:
+                        if s and s not in base["sources"]:
+                            base["sources"].append(s)
+                            changed = True
+                    for u in inc_urls:
+                        if u not in base["all_source_urls"]:
+                            base["all_source_urls"].append(u)
+                            changed = True
+                    if not base["source_url"] and inc.get("source_url"):
+                        base["source_url"] = inc["source_url"]
+                        changed = True
+
+                    all_phones: list[str] = []
+                    for p in [base["phone_primary"], *base["phones_extra"], *inc_phones]:
+                        if p and p not in all_phones:
+                            all_phones.append(p)
+                    if all_phones != [p for p in [base["phone_primary"], *base["phones_extra"]] if p]:
+                        base["phone_primary"] = all_phones[0] if all_phones else ""
+                        base["phones_extra"] = all_phones[1:] if len(all_phones) > 1 else []
+                        changed = True
+
+                    for f_name in ("name", "instagram", "telegram", "viber_whatsapp", "website", "region", "price", "rating_or_followers"):
+                        if not base[f_name] and inc.get(f_name):
+                            base[f_name] = inc[f_name]
+                            changed = True
+
+                    if base["entity_type"] == "неизвестно" and inc.get("entity_type") not in (None, "", "неизвестно"):
+                        base["entity_type"] = inc["entity_type"]
+                        changed = True
+
+                    inc_desc = inc.get("description") or ""
+                    if inc_desc and inc_desc not in base["description"]:
+                        if not base["description"]:
+                            base["description"] = inc_desc
+                            changed = True
+                        elif len(base["description"]) < 600:
+                            base["description"] = f"{base['description']} | {inc_desc}"
+                            changed = True
+
+                    inc_crm_ts = inc.get("crm_updated_at") or ""
+                    base_crm_ts = base.get("crm_updated_at") or ""
+                    if inc_crm_ts > base_crm_ts:
+                        base["crm_status"] = inc.get("crm_status") or base["crm_status"]
+                        base["assignee"] = inc.get("assignee", "")
+                        base["notes"] = inc.get("notes", "")
+                        base["is_new"] = bool(inc.get("is_new", False))
+                        base["is_deleted"] = bool(inc.get("is_deleted", False))
+                        base["crm_updated_at"] = inc_crm_ts
+                        changed = True
+
+                    if changed:
+                        conn.execute(
+                            """
+                            UPDATE leads SET
+                                name = ?, entity_type = ?, sources = ?, phone_primary = ?, phones_extra = ?,
+                                instagram = ?, telegram = ?, viber_whatsapp = ?, website = ?, region = ?,
+                                description = ?, price = ?, rating_or_followers = ?, source_url = ?,
+                                all_source_urls = ?, crm_status = ?, assignee = ?, notes = ?,
+                                is_new = ?, updated_at = ?, crm_updated_at = ?, is_deleted = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                base["name"],
+                                base["entity_type"],
+                                json.dumps(base["sources"], ensure_ascii=False),
+                                base["phone_primary"],
+                                json.dumps(base["phones_extra"], ensure_ascii=False),
+                                base["instagram"],
+                                base["telegram"],
+                                base["viber_whatsapp"],
+                                base["website"],
+                                base["region"],
+                                base["description"],
+                                base["price"],
+                                base["rating_or_followers"],
+                                base["source_url"],
+                                json.dumps(base["all_source_urls"], ensure_ascii=False),
+                                base["crm_status"],
+                                base["assignee"],
+                                base["notes"],
+                                1 if base["is_new"] else 0,
+                                now_ts,
+                                base["crm_updated_at"],
+                                1 if base["is_deleted"] else 0,
+                                match_id,
+                            ),
+                        )
+                        updated += 1
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO leads (
+                            name, entity_type, sources, phone_primary, phones_extra,
+                            instagram, telegram, viber_whatsapp, website, region,
+                            description, price, rating_or_followers, source_url, all_source_urls,
+                            collected_at, crm_status, assignee, notes, is_new, updated_at, crm_updated_at, is_deleted
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            inc.get("name", ""),
+                            inc.get("entity_type", "неизвестно"),
+                            json.dumps(inc.get("sources") or [], ensure_ascii=False),
+                            inc.get("phone_primary", ""),
+                            json.dumps(inc.get("phones_extra") or [], ensure_ascii=False),
+                            inc_ig,
+                            inc.get("telegram", ""),
+                            inc.get("viber_whatsapp", ""),
+                            inc.get("website", ""),
+                            inc.get("region", ""),
+                            inc.get("description", ""),
+                            inc.get("price", ""),
+                            inc.get("rating_or_followers", ""),
+                            inc.get("source_url", ""),
+                            json.dumps(inc_urls, ensure_ascii=False),
+                            inc.get("collected_at") or now_ts,
+                            inc.get("crm_status", "Новый"),
+                            inc.get("assignee", ""),
+                            inc.get("notes", ""),
+                            1 if inc.get("is_new", True) else 0,
+                            now_ts,
+                            inc.get("crm_updated_at", ""),
+                            1 if inc.get("is_deleted", False) else 0,
+                        ),
+                    )
+                    new_id = cur.lastrowid
+                    new_row = conn.execute("SELECT * FROM leads WHERE id = ?", (new_id,)).fetchone()
+                    new_dict = self._row_to_dict(new_row)
+                    by_id[new_id] = new_dict
+                    for p in inc_phones:
+                        phone_idx[p] = new_id
+                    if inc_ig:
+                        ig_idx[inc_ig.lower()] = new_id
+                    for u in inc_urls:
+                        url_idx[u.split("?")[0].rstrip("/")] = new_id
+                    if not new_dict["is_deleted"]:
+                        new_leads.append(new_dict)
+                    inserted += 1
+
+            conn.commit()
+
+        if incoming_settings:
+            self.save_settings(incoming_settings)
+
+        return {"inserted": inserted, "updated": updated, "new_leads": new_leads}
+
     def list_leads(
         self,
         only_new: bool = False,
@@ -338,7 +546,7 @@ class LeadsDatabase:
         search: str = "",
         only_without_website: bool = True,
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
+        clauses: list[str] = ["is_deleted = 0"]
         params: list[Any] = []
 
         if only_without_website:
@@ -360,7 +568,7 @@ class LeadsDatabase:
                 clauses.append("assignee = ?")
                 params.append(assignee)
 
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where_sql = f"WHERE {' AND '.join(clauses)}"
         sql = f"SELECT * FROM leads {where_sql} ORDER BY is_new DESC, id DESC"
 
         with self._connect() as conn:
@@ -381,33 +589,6 @@ class LeadsDatabase:
             ]
         return items
 
-    def list_as_contact_records(self, **filter_kwargs: Any) -> list[ContactRecord]:
-        items = self.list_leads(**filter_kwargs)
-        result: list[ContactRecord] = []
-        for it in items:
-            result.append(
-                ContactRecord(
-                    name=it["name"],
-                    entity_type=it["entity_type"] if it["entity_type"] in ("частник", "компания", "неизвестно") else "неизвестно",
-                    sources=it["sources"],
-                    phone_primary=it["phone_primary"],
-                    phones_extra=it["phones_extra"],
-                    instagram=it["instagram"],
-                    telegram=it["telegram"],
-                    viber_whatsapp=it["viber_whatsapp"],
-                    website=it["website"],
-                    region=it["region"],
-                    description=it["description"],
-                    price=it["price"],
-                    rating_or_followers=it["rating_or_followers"],
-                    source_url=it["source_url"],
-                    all_source_urls=it["all_source_urls"],
-                    collected_at=it["collected_at"],
-                    is_new=it["is_new"],
-                )
-            )
-        return result
-
     def update_lead(
         self,
         lead_id: int,
@@ -416,8 +597,9 @@ class LeadsDatabase:
         notes: str | None = None,
         is_new: int | None = None,
     ) -> dict[str, Any] | None:
-        sets: list[str] = ["updated_at = ?"]
-        params: list[Any] = [_now_str()]
+        now_ts = _now_str()
+        sets: list[str] = ["updated_at = ?", "crm_updated_at = ?"]
+        params: list[Any] = [now_ts, now_ts]
 
         if crm_status is not None:
             if crm_status not in CRM_STATUSES:
@@ -444,20 +626,26 @@ class LeadsDatabase:
             return self._row_to_dict(row) if row else None
 
     def delete_lead(self, lead_id: int) -> bool:
+        now_ts = _now_str()
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM leads WHERE id = ?", (lead_id,))
+            cur = conn.execute(
+                "UPDATE leads SET is_deleted = 1, updated_at = ?, crm_updated_at = ? WHERE id = ?",
+                (now_ts, now_ts, lead_id),
+            )
             conn.commit()
             return cur.rowcount > 0
 
     def get_stats(self) -> dict[str, Any]:
         with self._connect() as conn:
-            total = conn.execute("SELECT COUNT(*) FROM leads WHERE trim(website) = ''").fetchone()[0]
-            new_cnt = conn.execute("SELECT COUNT(*) FROM leads WHERE trim(website) = '' AND is_new = 1").fetchone()[0]
+            total = conn.execute("SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = ''").fetchone()[0]
+            new_cnt = conn.execute(
+                "SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND is_new = 1"
+            ).fetchone()[0]
             phone_cnt = conn.execute(
-                "SELECT COUNT(*) FROM leads WHERE trim(website) = '' AND trim(phone_primary) != ''"
+                "SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND trim(phone_primary) != ''"
             ).fetchone()[0]
             rows = conn.execute(
-                "SELECT crm_status, COUNT(*) AS cnt FROM leads WHERE trim(website) = '' GROUP BY crm_status"
+                "SELECT crm_status, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0 AND trim(website) = '' GROUP BY crm_status"
             ).fetchall()
             by_status = {r["crm_status"]: r["cnt"] for r in rows}
             return {
