@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LeadParser CRM — Поиск мастеров без сайта</title>
+  <style>
+    :root {
+      --bg: #f3f5f9;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+      --purple: #7c3aed;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      background: #0f172a;
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.15);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .brand span.tag {
+      background: #1e293b;
+      color: #93c5fd;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid #334155;
+    }
+    .header-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .container { max-width: 1440px; margin: 20px auto; padding: 0 20px 40px; display: flex; flex-direction: column; gap: 16px; }
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+    .stat-value { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .panel-title { font-size: 15px; font-weight: 700; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .scrape-grid { display: grid; grid-template-columns: 2fr 1fr auto; gap: 14px; align-items: end; }
+    @media (max-width: 960px) { .scrape-grid { grid-template-columns: 1fr; } }
+    label.field-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    input[type="text"], input[type="number"], input[type="search"], select, textarea {
+      width: 100%;
+      padding: 8px 11px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-family: inherit;
+      background: #fff;
+      color: var(--text);
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .preset-chip {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      color: #334155;
+    }
+    .preset-chip:hover { background: #e2e8f0; }
+    .checks-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 10px; font-size: 13px; }
+    .check-item { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: 0.15s;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-outline { background: #fff; color: var(--text); border-color: #cbd5e1; }
+    .btn-outline:hover { background: #f8fafc; }
+    .btn-dark { background: #1e293b; color: #fff; border-color: #334155; }
+    .btn-dark:hover { background: #334155; }
+    .btn-xs { padding: 4px 8px; font-size: 11.5px; border-radius: 6px; }
+    .btn-wa { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+    .btn-wa:hover { background: #bbf7d0; }
+    .btn-tg { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+    .btn-tg:hover { background: #bae6fd; }
+    .btn-vb { background: #f3e8ff; color: #6b21a8; border-color: #e9d5ff; }
+    .btn-vb:hover { background: #e9d5ff; }
+    .btn-ig { background: #fce7f3; color: #9d174d; border-color: #fbcfe8; }
+    .btn-ig:hover { background: #fbcfe8; }
+    .btn-danger { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+    .btn-danger:hover { background: #fecaca; }
+    .progress-wrap { margin-top: 12px; display: none; }
+    .progress-wrap.visible { display: block; }
+    .progress-bar-bg { width: 100%; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .progress-bar-fill { height: 100%; background: var(--primary); width: 0%; transition: width 0.3s ease; }
+    .progress-text { font-size: 12.5px; color: var(--muted); margin-top: 6px; display: flex; justify-content: space-between; gap: 10px; }
+    .filters-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .filters-bar .search-box { flex: 1 1 260px; }
+    .filters-bar select { width: auto; min-width: 150px; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      background: #f8fafc;
+      color: #475569;
+      text-align: left;
+      padding: 10px 12px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td { padding: 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:hover td { background: #f8fafc; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .badge-new { background: #dcfce7; color: #166534; }
+    .badge-src { background: #e0e7ff; color: #1e40af; }
+    .badge-type { background: #f1f5f9; color: #475569; }
+    .phone-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-weight: 600; font-size: 13.5px; }
+    .quick-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+    .desc-text { max-width: 340px; font-size: 12.5px; color: #334155; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .desc-text.expanded { -webkit-line-clamp: unset; }
+    .expand-link { font-size: 11.5px; color: var(--primary); cursor: pointer; background: none; border: none; padding: 2px 0; }
+    .status-select { min-width: 135px; font-weight: 600; }
+    .status-Новый { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }
+    .status-Написал { border-color: #fcd34d; background: #fffbeb; color: #b45309; }
+    .status-Думает, .status-Перезвонить { border-color: #c4b5fd; background: #f5f3ff; color: #6d28d9; }
+    .status-Отказ { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }
+    .status-Клиент { border-color: #86efac; background: #f0fdf4; color: #15803d; }
+    .note-box { min-width: 190px; min-height: 54px; resize: vertical; font-size: 12.5px; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
+      display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff; border-radius: 14px; max-width: 620px; width: 100%;
+      padding: 22px; box-shadow: 0 20px 40px rgba(0,0,0,0.2);
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #fff;
+      padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 500;
+      opacity: 0; pointer-events: none; transform: translateY(10px); transition: 0.2s; z-index: 200;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🎯 LeadParser CRM</span>
+      <span class="tag">Минск и область • Без сайта</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-dark" onclick="openSettings()">⚙ Шаблон сообщения и Telegram</button>
+      <button class="btn btn-primary" onclick="downloadExcel()">📥 Скачать Excel</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- KPI -->
+    <div class="stats-grid">
+      <div class="stat-card"><div class="stat-label">Всего в базе</div><div class="stat-value" id="statTotal">0</div></div>
+      <div class="stat-card"><div class="stat-label">Новые (последний сбор)</div><div class="stat-value" style="color:var(--green)" id="statNew">0</div></div>
+      <div class="stat-card"><div class="stat-label">С телефоном</div><div class="stat-value" style="color:var(--primary)" id="statPhone">0</div></div>
+      <div class="stat-card"><div class="stat-label">Написал / В работе</div><div class="stat-value" style="color:var(--amber)" id="statWork">0</div></div>
+      <div class="stat-card"><div class="stat-label">Клиенты</div><div class="stat-value" style="color:var(--purple)" id="statClients">0</div></div>
+    </div>
+
+    <!-- Панель запуска сбора -->
+    <div class="panel">
+      <div class="panel-title">
+        <span>🚀 Запуск нового сбора</span>
+        <span class="muted">Все новые контакты автоматически добавляются в общую базу SQLite без дублей</span>
+      </div>
+      <div class="scrape-grid">
+        <div>
+          <label class="field-label">Ключевые слова (через запятую)</label>
+          <input type="text" id="keywordsInput" value="плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ" />
+          <div class="presets">
+            <span class="preset-chip" onclick="setKeywords('плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ')">Плиточники</span>
+            <span class="preset-chip" onclick="setKeywords('сантехник, установка сантехники, разводка труб, монтаж отопления')">Сантехники</span>
+            <span class="preset-chip" onclick="setKeywords('остекление балконов, утепление балкона, отделка лоджии')">Балконщики</span>
+            <span class="preset-chip" onclick="setKeywords('натяжные потолки, монтаж потолков')">Потолки</span>
+            <span class="preset-chip" onclick="setKeywords('электрик, электромонтажные работы')">Электрики</span>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Лимит записей на источник</label>
+          <input type="number" id="limitInput" value="15" min="1" max="200" />
+        </div>
+        <div>
+          <button class="btn btn-primary" id="startBtn" onclick="startScrape()" style="height: 38px; padding: 0 20px;">
+            ▶ Запустить сбор
+          </button>
+        </div>
+      </div>
+
+      <div class="checks-row">
+        <strong>Источники:</strong>
+        <label class="check-item"><input type="checkbox" id="srcKufar" checked /> Куфар (Услуги)</label>
+        <label class="check-item"><input type="checkbox" id="srcYandex" checked /> Яндекс Карты</label>
+        <label class="check-item"><input type="checkbox" id="srcInstagram" /> Instagram (из .env)</label>
+        <span style="color:#cbd5e1">|</span>
+        <label class="check-item"><input type="checkbox" id="chkNoWebsite" checked /> Только без собственного сайта</label>
+        <label class="check-item"><input type="checkbox" id="chkResume" checked /> Пропускать уже собранные</label>
+        <label class="check-item"><input type="checkbox" id="chkHeadless" checked /> В фоне (без окна браузера)</label>
+      </div>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
+        <div class="progress-text">
+          <span id="progressMsg">Подготовка...</span>
+          <span id="progressMeta"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Фильтры CRM -->
+    <div class="panel">
+      <div class="filters-bar">
+        <div class="search-box">
+          <input type="search" id="searchInput" placeholder="Поиск по имени, району, телефону, описанию или заметке..." oninput="debouncedLoad()" />
+        </div>
+        <label class="check-item"><input type="checkbox" id="fltNew" onchange="loadLeads()" /> Только новые</label>
+        <label class="check-item"><input type="checkbox" id="fltPhone" onchange="loadLeads()" /> Только с телефоном</label>
+        <select id="fltType" onchange="loadLeads()">
+          <option value="">Все типы</option>
+          <option value="частник">Частники</option>
+          <option value="компания">Компании</option>
+        </select>
+        <select id="fltStatus" onchange="loadLeads()">
+          <option value="">Все статусы</option>
+          <option value="Новый">Новый</option>
+          <option value="Написал">Написал</option>
+          <option value="Думает">Думает</option>
+          <option value="Перезвонить">Перезвонить</option>
+          <option value="Отказ">Отказ</option>
+          <option value="Клиент">Клиент</option>
+        </select>
+        <button class="btn btn-outline btn-xs" onclick="clearNewFlags()" title="Убрать значок «Новый» со всех текущих записей">Сбросить «Новые»</button>
+      </div>
+    </div>
+
+    <!-- Таблица CRM -->
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Мастер / Контора</th>
+            <th>Контакты и связь в 1 клик</th>
+            <th>Описание и цена</th>
+            <th>Статус CRM</th>
+            <th>Заметка</th>
+            <th>Действия</th>
+          </tr>
+        </thead>
+        <tbody id="leadsBody">
+          <tr><td colspan="6" style="text-align:center; padding:30px;" class="muted">Загрузка базы...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Модальное окно настроек -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <div class="panel-title">
+        <span>⚙ Шаблон сообщения и уведомления</span>
+        <button class="btn btn-outline btn-xs" onclick="closeSettings()">✕</button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div>
+          <label class="field-label">Шаблон сообщения для WhatsApp / Telegram / копирования (поддерживается переменная {name})</label>
+          <textarea id="tplInput" rows="4"></textarea>
+        </div>
+        <hr style="border:none; border-top:1px solid var(--border); width:100%;" />
+        <div class="muted"><strong>Уведомления в Telegram о новых найденных мастерах (по желанию)</strong></div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div>
+            <label class="field-label">Telegram Bot Token</label>
+            <input type="text" id="tgTokenInput" placeholder="123456:ABC-DEF..." />
+          </div>
+          <div>
+            <label class="field-label">Telegram Chat ID</label>
+            <input type="text" id="tgChatInput" placeholder="123456789" />
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+          <button class="btn btn-outline" onclick="closeSettings()">Отмена</button>
+          <button class="btn btn-primary" onclick="saveSettings()">💾 Сохранить настройки</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let currentSettings = { message_template: '', tg_bot_token: '', tg_chat_id: '' };
+    let statusesList = ['Новый', 'Написал', 'Думает', 'Перезвонить', 'Отказ', 'Клиент'];
+    let pollTimer = null;
+    let searchTimer = null;
+
+    function showToast(text) {
+      const el = document.getElementById('toast');
+      el.textContent = text;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function esc(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+
+    function setKeywords(val) {
+      document.getElementById('keywordsInput').value = val;
+    }
+
+    function formatOffer(leadName) {
+      const tpl = currentSettings.message_template || 'Здравствуйте, {name}!';
+      const cleanName = (leadName || 'коллега').trim();
+      return tpl.replace(/\{name\}/g, cleanName);
+    }
+
+    function copyText(text, label) {
+      navigator.clipboard.writeText(text).then(() => showToast(label || 'Скопировано в буфер!'));
+    }
+
+    function buildFilterParams() {
+      const params = new URLSearchParams();
+      if (document.getElementById('fltNew').checked) params.set('only_new', 'true');
+      if (document.getElementById('fltPhone').checked) params.set('only_with_phone', 'true');
+      const et = document.getElementById('fltType').value;
+      if (et) params.set('entity_type', et);
+      const st = document.getElementById('fltStatus').value;
+      if (st) params.set('crm_status', st);
+      const q = document.getElementById('searchInput').value.trim();
+      if (q) params.set('search', q);
+      return params;
+    }
+
+    function debouncedLoad() {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadLeads, 220);
+    }
+
+    function updateStats(stats) {
+      document.getElementById('statTotal').textContent = stats.total || 0;
+      document.getElementById('statNew').textContent = stats.new || 0;
+      document.getElementById('statPhone').textContent = stats.with_phone || 0;
+      const by = stats.by_status || {};
+      const inWork = (by['Написал'] || 0) + (by['Думает'] || 0) + (by['Перезвонить'] || 0);
+      document.getElementById('statWork').textContent = inWork;
+      document.getElementById('statClients').textContent = by['Клиент'] || 0;
+    }
+
+    async function loadLeads() {
+      const params = buildFilterParams();
+      const resp = await fetch('/api/leads?' + params.toString());
+      const data = await resp.json();
+      statusesList = data.statuses || statusesList;
+      updateStats(data.stats || {});
+      renderTable(data.leads || []);
+    }
+
+    function renderTable(leads) {
+      const tbody = document.getElementById('leadsBody');
+      if (!leads.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:30px;" class="muted">По выбранным фильтрам контактов пока нет. Нажмите «Запустить сбор» выше!</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = leads.map(lead => {
+        const phone = lead.phone_primary || '';
+        const digits = phone.replace(/\D/g, '');
+        const offer = formatOffer(lead.name);
+        const encodedOffer = encodeURIComponent(offer);
+
+        const waUrl = digits ? `https://wa.me/${digits}?text=${encodedOffer}` : '';
+        const viberUrl = digits ? `viber://chat?number=%2B${digits}` : '';
+        let tgUrl = '';
+        if (lead.telegram) {
+          const handle = lead.telegram.replace('https://t.me/', '').replace('@', '').trim();
+          tgUrl = `https://t.me/${encodeURIComponent(handle)}?text=${encodedOffer}`;
+        } else if (digits) {
+          tgUrl = `https://t.me/+${digits}`;
+        }
+        const igUrl = lead.instagram ? `https://www.instagram.com/${lead.instagram.replace('@', '')}/` : '';
+
+        const statusOptions = statusesList.map(st =>
+          `<option value="${esc(st)}" ${lead.crm_status === st ? 'selected' : ''}>${esc(st)}</option>`
+        ).join('');
+
+        const sourcesBadges = (lead.sources || []).map(s => `<span class="badge badge-src">${esc(s)}</span>`).join(' ');
+        const newBadge = lead.is_new ? '<span class="badge badge-new">Новый</span>' : '';
+
+        return `
+          <tr id="row-${lead.id}">
+            <td>
+              <div style="font-weight:700; margin-bottom:4px;">${esc(lead.name || 'Без названия')} ${newBadge}</div>
+              <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:4px;">
+                <span class="badge badge-type">${esc(lead.entity_type)}</span>
+                ${sourcesBadges}
+              </div>
+              <div class="muted">📍 ${esc(lead.region || 'Минск')}</div>
+              ${lead.rating_or_followers ? `<div class="muted">⭐ ${esc(lead.rating_or_followers)}</div>` : ''}
+            </td>
+            <td>
+              ${phone ? `
+                <div class="phone-row">
+                  <span>${esc(phone)}</span>
+                  <button class="btn btn-outline btn-xs" onclick="copyText('${esc(phone)}', 'Телефон скопирован: ${esc(phone)}')">📋</button>
+                </div>
+              ` : '<div class="muted" style="margin-bottom:6px;">Телефон не указан</div>'}
+              ${lead.phones_extra && lead.phones_extra.length ? `<div class="muted" style="margin-bottom:6px;">Доп: ${esc(lead.phones_extra.join(', '))}</div>` : ''}
+              <div class="quick-actions">
+                ${waUrl ? `<a class="btn btn-wa btn-xs" href="${waUrl}" target="_blank">WhatsApp</a>` : ''}
+                ${tgUrl ? `<a class="btn btn-tg btn-xs" href="${tgUrl}" target="_blank">Telegram</a>` : ''}
+                ${viberUrl ? `<a class="btn btn-vb btn-xs" href="${viberUrl}">Viber</a>` : ''}
+                ${igUrl ? `<a class="btn btn-ig btn-xs" href="${igUrl}" target="_blank">Instagram</a>` : ''}
+                <button class="btn btn-outline btn-xs" data-offer="${esc(offer)}" onclick="copyText(this.dataset.offer, 'Шаблон сообщения скопирован!')">✉ Текст</button>
+              </div>
+            </td>
+            <td>
+              <div class="desc-text" id="desc-${lead.id}">${esc(lead.description || '—')}</div>
+              ${(lead.description || '').length > 140 ? `<button class="expand-link" onclick="document.getElementById('desc-${lead.id}').classList.toggle('expanded')">Показать полностью</button>` : ''}
+              ${lead.price ? `<div style="margin-top:4px; font-weight:600; color:#0f766e;">💰 ${esc(lead.price)}</div>` : ''}
+            </td>
+            <td>
+              <select class="status-select status-${esc(lead.crm_status)}" onchange="updateStatus(${lead.id}, this)">
+                ${statusOptions}
+              </select>
+            </td>
+            <td>
+              <textarea class="note-box" placeholder="Заметка по звонку..." onblur="updateNote(${lead.id}, this.value)">${esc(lead.notes || '')}</textarea>
+            </td>
+            <td>
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                ${lead.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(lead.source_url)}" target="_blank">🔗 Карточка</a>` : ''}
+                <button class="btn btn-danger btn-xs" onclick="deleteLead(${lead.id})">🗑 Удалить</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function updateStatus(id, selectEl) {
+      const val = selectEl.value;
+      selectEl.className = `status-select status-${val}`;
+      const resp = await fetch(`/api/leads/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ crm_status: val }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        updateStats(data.stats);
+        showToast(`Статус обновлён: ${val}`);
+      }
+    }
+
+    async function updateNote(id, notesVal) {
+      const resp = await fetch(`/api/leads/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notes: notesVal }),
+      });
+      if (resp.ok) showToast('Заметка сохранена');
+    }
+
+    async function deleteLead(id) {
+      if (!confirm('Удалить этот контакт из базы?')) return;
+      const resp = await fetch(`/api/leads/${id}`, { method: 'DELETE' });
+      if (resp.ok) {
+        showToast('Контакт удалён');
+        loadLeads();
+      }
+    }
+
+    async function clearNewFlags() {
+      const resp = await fetch('/api/leads/clear-new', { method: 'POST' });
+      if (resp.ok) {
+        showToast('Отметки «Новый» сброшены');
+        loadLeads();
+      }
+    }
+
+    function downloadExcel() {
+      const params = buildFilterParams();
+      window.location.href = '/api/export/xlsx?' + params.toString();
+    }
+
+    async function startScrape() {
+      const sources = [];
+      if (document.getElementById('srcKufar').checked) sources.push('kufar');
+      if (document.getElementById('srcYandex').checked) sources.push('yandex');
+      if (document.getElementById('srcInstagram').checked) sources.push('instagram');
+      if (!sources.length) {
+        alert('Выберите хотя бы один источник!');
+        return;
+      }
+
+      const payload = {
+        sources,
+        keywords: document.getElementById('keywordsInput').value,
+        limit: parseInt(document.getElementById('limitInput').value || '15', 10),
+        only_without_website: document.getElementById('chkNoWebsite').checked,
+        resume: document.getElementById('chkResume').checked,
+        headless: document.getElementById('chkHeadless').checked,
+      };
+
+      const resp = await fetch('/api/scrape/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        const err = await resp.json();
+        alert(err.detail || 'Не удалось запустить сбор');
+        return;
+      }
+
+      document.getElementById('startBtn').disabled = true;
+      document.getElementById('progressWrap').classList.add('visible');
+      pollScrapeStatus();
+    }
+
+    async function pollScrapeStatus() {
+      clearTimeout(pollTimer);
+      const resp = await fetch('/api/scrape/status');
+      const st = await resp.json();
+
+      const wrap = document.getElementById('progressWrap');
+      if (st.running || st.finished_at) {
+        wrap.classList.add('visible');
+      }
+      document.getElementById('progressFill').style.width = (st.progress || 0) + '%';
+      document.getElementById('progressMsg').textContent = st.message || '';
+      const errKeys = Object.keys(st.errors || {});
+      document.getElementById('progressMeta').textContent = errKeys.length
+        ? `Ошибки (${errKeys.join(', ')}): ${Object.values(st.errors).join('; ')}`
+        : (st.running ? `Собрано: ${st.collected} | Новых: ${st.inserted}` : '');
+
+      if (st.running) {
+        document.getElementById('startBtn').disabled = true;
+        pollTimer = setTimeout(pollScrapeStatus, 1000);
+      } else {
+        document.getElementById('startBtn').disabled = false;
+        if (st.finished_at) loadLeads();
+      }
+    }
+
+    async function loadSettings() {
+      const resp = await fetch('/api/settings');
+      currentSettings = await resp.json();
+    }
+
+    function openSettings() {
+      document.getElementById('tplInput').value = currentSettings.message_template || '';
+      document.getElementById('tgTokenInput').value = currentSettings.tg_bot_token || '';
+      document.getElementById('tgChatInput').value = currentSettings.tg_chat_id || '';
+      document.getElementById('settingsModal').classList.add('open');
+    }
+
+    function closeSettings() {
+      document.getElementById('settingsModal').classList.remove('open');
+    }
+
+    async function saveSettings() {
+      const payload = {
+        message_template: document.getElementById('tplInput').value,
+        tg_bot_token: document.getElementById('tgTokenInput').value,
+        tg_chat_id: document.getElementById('tgChatInput').value,
+      };
+      const resp = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (resp.ok) {
+        currentSettings = await resp.json();
+        closeSettings();
+        showToast('Настройки сохранены!');
+        loadLeads();
+      }
+    }
+
+    (async function init() {
+      await loadSettings();
+      await loadLeads();
+      pollScrapeStatus();
+    })();
+  </script>
+</body>
+</html>

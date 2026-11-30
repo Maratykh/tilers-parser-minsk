@@ -20,23 +20,23 @@ _KUFAR_SEARCH_ENDPOINTS = (
     "https://cre-api.kufar.by/ads-search/v1/engine/v1/search/rendered-paginated",
 )
 
-_TILER_KEYWORDS = (
-    "плитк",
-    "плиточ",
-    "сануз",
-    "ванн",
-    "керамогран",
-    "облицов",
-)
-
 _VACANCY_KEYWORDS = (
-    "требуется плиточник",
-    "требуются плиточники",
+    "требуется",
+    "требуются",
     "вакансия",
-    "ищем плиточника",
+    "ищем сотрудника",
     "приглашаем на работу",
     "на постоянную работу",
 )
+
+
+def _matches_query(text: str, query: str) -> bool:
+    """Flexible keyword check supporting any niche entered by the user."""
+    words = [w.strip().lower() for w in re.split(r"\s+", query) if len(w.strip()) >= 3]
+    if not words:
+        return True
+    stems = [w[:5] if len(w) >= 6 else w for w in words]
+    return any(stem in text for stem in stems)
 
 
 class KufarAdapter(BaseAdapter):
@@ -209,7 +209,7 @@ class KufarAdapter(BaseAdapter):
                     description = full_body or body_short or subject
                     combined_text = f"{subject} {description}".lower()
 
-                    if not any(kw in combined_text for kw in _TILER_KEYWORDS):
+                    if not _matches_query(combined_text, query):
                         continue
                     if any(vk in combined_text for vk in _VACANCY_KEYWORDS):
                         continue

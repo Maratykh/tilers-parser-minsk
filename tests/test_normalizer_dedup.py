@@ -1,6 +1,7 @@
 from pathlib import Path
+from src.database import LeadsDatabase
 from src.deduplicator import deduplicate_records, load_checkpoint, save_checkpoint_full
-from src.exporter import export_records
+from src.exporter import export_crm_xlsx_bytes, export_records
 from src.models import ContactRecord
 from src.normalizer import (
     enrich_and_normalize_record,
@@ -110,3 +111,47 @@ def test_filter_without_website_and_social_urls():
     assert excluded == 1
     assert len(kept) == 1
     assert kept[0].name == "Мастер без сайта"
+
+
+def test_sqlite_crm_upsert_and_xlsx_bytes(tmp_path: Path):
+    db = LeadsDatabase(tmp_path / "test_leads.db")
+    r1 = enrich_and_normalize_record(
+        ContactRecord(
+            name="Бригада Плитка",
+            sources=["kufar"],
+            phone_primary="+375291234567",
+            region="Минск",
+            source_url="https://www.kufar.by/item/999",
+        )
+    )
+    r2_has_site = enrich_and_normalize_record(
+        ContactRecord(
+            name="Контора с сайтом",
+            sources=["yandex_maps"],
+            website="https://stroy-test.by",
+            region="Минск",
+            source_url="https://yandex.by/maps/org/999",
+        )
+    )
+    res = db.upsert_records([r1, r2_has_site], only_without_website=True)
+    assert res["inserted"] == 1
+    assert res["excluded_with_site"] == 1
+
+    leads = db.list_leads(only_with_phone=True)
+    assert len(leads) == 1
+    lead_id = leads[0]["id"]
+
+    updated = db.update_lead(lead_id, crm_status="Написал", notes="Отправил оффер в WhatsApp")
+    assert updated is not None
+    assert updated["crm_status"] == "Написал"
+    assert updated["is_new"] is False
+
+    # Re-upserting same phone merges without overwriting user's CRM status/notes
+    res2 = db.upsert_records([r1], only_without_website=True)
+    assert res2["merged"] == 1
+    again = db.list_leads()[0]
+    assert again["crm_status"] == "Написал"
+    assert again["notes"] == "Отправил оффер в WhatsApp"
+
+    xlsx_bytes = export_crm_xlsx_bytes([again])
+    assert len(xlsx_bytes) > 1000

@@ -5,19 +5,18 @@ import re
 from pathlib import Path
 
 from src.adapters.base import BaseAdapter
-from src.config import INSTAGRAM_HASHTAGS, Settings
+from src.config import INSTAGRAM_HASHTAGS, SEARCH_QUERIES, Settings
 from src.models import ContactRecord
 from src.normalizer import enrich_and_normalize_record, is_minsk_or_region, is_social_or_directory_url
 
-_TILER_KEYWORDS = (
-    "плитк",
-    "плиточ",
-    "сануз",
-    "ванн",
-    "керамогран",
-    "облицов",
-    "ремонт",
-)
+
+def _build_relevance_stems(queries: list[str]) -> tuple[str, ...]:
+    stems: list[str] = []
+    for q in queries:
+        for word in re.split(r"\s+", q.strip().lower()):
+            if len(word) >= 3:
+                stems.append(word[:5] if len(word) >= 6 else word)
+    return tuple(dict.fromkeys(stems))
 
 
 class InstagramAdapter(BaseAdapter):
@@ -66,11 +65,22 @@ class InstagramAdapter(BaseAdapter):
     ) -> list[ContactRecord]:
         seen_urls = seen_urls or set()
         hashtags = [re.sub(r"[^a-zа-яё0-9_]", "", q.lstrip("#").lower()) for q in queries]
-        # Combine custom queries with Minsk-specific tiler hashtags
         target_tags: list[str] = []
-        for tag in [*INSTAGRAM_HASHTAGS, *hashtags]:
+        # Include preset tiler hashtags only when default tiler queries are used
+        using_defaults = any(q in SEARCH_QUERIES for q in queries)
+        if using_defaults:
+            for tag in INSTAGRAM_HASHTAGS:
+                if tag and tag not in target_tags:
+                    target_tags.append(tag)
+        for tag in hashtags:
             if tag and tag not in target_tags:
                 target_tags.append(tag)
+            if tag and not tag.endswith("минск"):
+                minsk_tag = f"{tag}минск"
+                if minsk_tag not in target_tags:
+                    target_tags.append(minsk_tag)
+
+        relevance_stems = _build_relevance_stems(queries)
 
         client = self._create_client()
         records: list[ContactRecord] = []
@@ -115,7 +125,7 @@ class InstagramAdapter(BaseAdapter):
                 followers = getattr(full_user, "follower_count", None)
                 combined_text = f"{full_name} {bio} {ext_url}".lower()
 
-                if not any(kw in combined_text for kw in _TILER_KEYWORDS):
+                if relevance_stems and not any(kw in combined_text for kw in relevance_stems):
                     continue
                 if not is_minsk_or_region("", combined_text):
                     continue
