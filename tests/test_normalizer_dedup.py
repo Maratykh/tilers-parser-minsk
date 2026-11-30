@@ -283,3 +283,38 @@ def test_niches_isolation_and_sorting(tmp_path: Path):
     assert cleared == 2
     assert len(db.list_leads(niche="Секонды", only_without_website=False)) == 0
     assert len(db.list_leads(niche="Плиточники")) == 1
+
+
+def test_company_name_and_kufar_account_dedup(tmp_path: Path):
+    db = LeadsDatabase(tmp_path / "dedup_co.db")
+    a1 = enrich_and_normalize_record(
+        ContactRecord(
+            name="ААЛЬФУС",
+            entity_type="компания",
+            sources=["kufar"],
+            description="Объявление 1",
+            source_url="https://www.kufar.by/item/101",
+            all_source_urls=["https://www.kufar.by/item/101", "https://www.kufar.by/user/acc1"],
+        )
+    )
+    a2 = enrich_and_normalize_record(
+        ContactRecord(
+            name='ООО "ААЛЬФУС"',
+            entity_type="компания",
+            sources=["kufar"],
+            description="Объявление 2",
+            source_url="https://www.kufar.by/item/102",
+            all_source_urls=["https://www.kufar.by/item/102", "https://www.kufar.by/user/acc1"],
+        )
+    )
+    # Two different Alexeys without phone/account should NOT merge
+    x1 = enrich_and_normalize_record(
+        ContactRecord(name="Алексей", entity_type="частник", sources=["kufar"], source_url="https://www.kufar.by/item/201")
+    )
+    x2 = enrich_and_normalize_record(
+        ContactRecord(name="Алексей", entity_type="частник", sources=["kufar"], source_url="https://www.kufar.by/item/202")
+    )
+    res = db.upsert_records([a1, a2, x1, x2], niche="Плиточники")
+    assert res["inserted"] == 3
+    assert res["merged"] == 1
+    assert len(db.list_leads(niche="Плиточники")) == 3

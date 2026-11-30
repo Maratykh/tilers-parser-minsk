@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.deduplicator import norm_company_key
 from src.models import ContactRecord
 from src.normalizer import compute_lead_priority, normalize_phone
 
@@ -167,6 +168,7 @@ class LeadsDatabase:
                     (prio, reason, d["id"]),
                 )
             conn.commit()
+        self.deduplicate_existing()
 
     def get_settings(self) -> dict[str, str]:
         with self._connect() as conn:
@@ -400,13 +402,16 @@ class LeadsDatabase:
             conn.commit()
 
     @staticmethod
-    def _build_indexes(existing: list[dict[str, Any]]) -> tuple[dict[int, dict[str, Any]], dict[str, int], dict[str, int], dict[str, int]]:
+    def _build_indexes(existing: list[dict[str, Any]]) -> tuple[dict[int, dict[str, Any]], dict[str, int], dict[str, int], dict[str, int], dict[str, int]]:
         by_id: dict[int, dict[str, Any]] = {}
         phone_idx: dict[str, int] = {}
         ig_idx: dict[str, int] = {}
         url_idx: dict[str, int] = {}
+        name_idx: dict[str, int] = {}
 
         for item in existing:
+            if item.get("is_deleted"):
+                continue
             by_id[item["id"]] = item
             for p in [item["phone_primary"], *item["phones_extra"]]:
                 if p:
@@ -416,17 +421,23 @@ class LeadsDatabase:
             for u in [item["source_url"], *item["all_source_urls"]]:
                 if u:
                     url_idx[u.split("?")[0].rstrip("/")] = item["id"]
+            nk = norm_company_key(item["name"], item.get("entity_type", ""))
+            if nk and nk not in name_idx:
+                name_idx[nk] = item["id"]
 
-        return by_id, phone_idx, ig_idx, url_idx
+        return by_id, phone_idx, ig_idx, url_idx, name_idx
 
     @staticmethod
     def _find_match(
         phones: list[str],
         instagram: str,
         urls: list[str],
+        name: str,
+        entity_type: str,
         phone_idx: dict[str, int],
         ig_idx: dict[str, int],
         url_idx: dict[str, int],
+        name_idx: dict[str, int],
     ) -> int | None:
         for p in phones:
             if p and p in phone_idx:
@@ -438,7 +449,97 @@ class LeadsDatabase:
                 norm_u = u.split("?")[0].rstrip("/")
                 if norm_u in url_idx:
                     return url_idx[norm_u]
+        nk = norm_company_key(name, entity_type)
+        if nk and nk in name_idx:
+            return name_idx[nk]
         return None
+
+    def deduplicate_existing(self) -> int:
+        """Merge any existing duplicate rows inside each niche (e.g., same company or Kufar account)."""
+        merged_total = 0
+        now_ts = _now_str()
+        with self._connect() as conn:
+            rows = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads WHERE is_deleted = 0 ORDER BY id ASC").fetchall()]
+            by_niche: dict[str, list[dict[str, Any]]] = {}
+            for r in rows:
+                by_niche.setdefault(r.get("niche") or "Плиточники", []).append(r)
+
+            for niche_rows in by_niche.values():
+                seen_items: list[dict[str, Any]] = []
+                by_id, phone_idx, ig_idx, url_idx, name_idx = self._build_indexes(seen_items)
+
+                for cur in niche_rows:
+                    c_phones = [p for p in [cur["phone_primary"], *cur["phones_extra"]] if p]
+                    c_urls = [u for u in [cur["source_url"], *cur["all_source_urls"]] if u]
+                    match_id = self._find_match(
+                        c_phones, cur["instagram"], c_urls, cur["name"], cur["entity_type"],
+                        phone_idx, ig_idx, url_idx, name_idx,
+                    )
+                    if match_id is not None and match_id in by_id:
+                        base = by_id[match_id]
+                        for s in cur["sources"]:
+                            if s and s not in base["sources"]:
+                                base["sources"].append(s)
+                        for u in c_urls:
+                            if u not in base["all_source_urls"]:
+                                base["all_source_urls"].append(u)
+                        all_phones: list[str] = []
+                        for p in [base["phone_primary"], *base["phones_extra"], *c_phones]:
+                            if p and p not in all_phones:
+                                all_phones.append(p)
+                        base["phone_primary"] = all_phones[0] if all_phones else ""
+                        base["phones_extra"] = all_phones[1:] if len(all_phones) > 1 else []
+                        for f_name in ("instagram", "telegram", "viber_whatsapp", "website", "region", "price", "rating_or_followers", "assignee", "notes"):
+                            if not base[f_name] and cur[f_name]:
+                                base[f_name] = cur[f_name]
+                        if cur["crm_status"] != "Новый" and base["crm_status"] == "Новый":
+                            base["crm_status"] = cur["crm_status"]
+                        conn.execute(
+                            """
+                            UPDATE leads SET sources = ?, phone_primary = ?, phones_extra = ?,
+                                instagram = ?, telegram = ?, viber_whatsapp = ?, website = ?, region = ?,
+                                price = ?, rating_or_followers = ?, all_source_urls = ?,
+                                crm_status = ?, assignee = ?, notes = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                json.dumps(base["sources"], ensure_ascii=False),
+                                base["phone_primary"],
+                                json.dumps(base["phones_extra"], ensure_ascii=False),
+                                base["instagram"],
+                                base["telegram"],
+                                base["viber_whatsapp"],
+                                base["website"],
+                                base["region"],
+                                base["price"],
+                                base["rating_or_followers"],
+                                json.dumps(base["all_source_urls"], ensure_ascii=False),
+                                base["crm_status"],
+                                base["assignee"],
+                                base["notes"],
+                                now_ts,
+                                match_id,
+                            ),
+                        )
+                        conn.execute(
+                            "UPDATE leads SET is_deleted = 1, updated_at = ?, crm_updated_at = ? WHERE id = ?",
+                            (now_ts, now_ts, cur["id"]),
+                        )
+                        merged_total += 1
+                    else:
+                        cid = cur["id"]
+                        by_id[cid] = cur
+                        for p in c_phones:
+                            phone_idx[p] = cid
+                        if cur["instagram"]:
+                            ig_idx[cur["instagram"].lower()] = cid
+                        for u in c_urls:
+                            url_idx[u.split("?")[0].rstrip("/")] = cid
+                        nk = norm_company_key(cur["name"], cur["entity_type"])
+                        if nk and nk not in name_idx:
+                            name_idx[nk] = cid
+            conn.commit()
+        return merged_total
 
     def upsert_records(
         self,
@@ -463,9 +564,9 @@ class LeadsDatabase:
             bl_phones, bl_igs, bl_urls = self._load_blacklist_sets(conn)
             existing = [
                 self._row_to_dict(r)
-                for r in conn.execute("SELECT * FROM leads WHERE niche = ?", (clean_niche,)).fetchall()
+                for r in conn.execute("SELECT * FROM leads WHERE niche = ? AND is_deleted = 0", (clean_niche,)).fetchall()
             ]
-            by_id, phone_idx, ig_idx, url_idx = self._build_indexes(existing)
+            by_id, phone_idx, ig_idx, url_idx, name_idx = self._build_indexes(existing)
 
             for rec in records:
                 if only_without_website and (rec.website or "").strip():
@@ -478,7 +579,10 @@ class LeadsDatabase:
                     excluded_blacklisted += 1
                     continue
 
-                match_id = self._find_match(rec_phones, rec.instagram, rec_urls, phone_idx, ig_idx, url_idx)
+                match_id = self._find_match(
+                    rec_phones, rec.instagram, rec_urls, rec.name, rec.entity_type,
+                    phone_idx, ig_idx, url_idx, name_idx,
+                )
                 now_ts = _now_str()
 
                 if match_id is not None and match_id in by_id:
@@ -563,6 +667,9 @@ class LeadsDatabase:
                         ig_idx[base["instagram"].lower()] = match_id
                     for u in base["all_source_urls"]:
                         url_idx[u.split("?")[0].rstrip("/")] = match_id
+                    nk = norm_company_key(base["name"], base["entity_type"])
+                    if nk and nk not in name_idx:
+                        name_idx[nk] = match_id
                     merged += 1
                 else:
                     prio, prio_reason = compute_lead_priority(
@@ -618,6 +725,9 @@ class LeadsDatabase:
                     for u in [new_dict["source_url"], *new_dict["all_source_urls"]]:
                         if u:
                             url_idx[u.split("?")[0].rstrip("/")] = new_id
+                    nk = norm_company_key(new_dict["name"], new_dict["entity_type"])
+                    if nk and nk not in name_idx:
+                        name_idx[nk] = new_id
                     new_leads.append(new_dict)
                     inserted += 1
 
@@ -672,8 +782,8 @@ class LeadsDatabase:
 
         with self._connect() as conn:
             bl_phones, bl_igs, bl_urls = self._load_blacklist_sets(conn)
-            existing = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
-            by_id, phone_idx, ig_idx, url_idx = self._build_indexes(existing)
+            existing = [self._row_to_dict(r) for r in conn.execute("SELECT * FROM leads WHERE is_deleted = 0").fetchall()]
+            by_id, phone_idx, ig_idx, url_idx, name_idx = self._build_indexes(existing)
 
             for inc in incoming_leads:
                 inc_phones = [p for p in [inc.get("phone_primary", ""), *(inc.get("phones_extra") or [])] if p]
@@ -683,7 +793,10 @@ class LeadsDatabase:
                 if self._is_in_blacklist(inc_phones, inc_ig, inc_urls, bl_phones, bl_igs, bl_urls):
                     continue
 
-                match_id = self._find_match(inc_phones, inc_ig, inc_urls, phone_idx, ig_idx, url_idx)
+                match_id = self._find_match(
+                    inc_phones, inc_ig, inc_urls, inc.get("name", ""), inc.get("entity_type", ""),
+                    phone_idx, ig_idx, url_idx, name_idx,
+                )
                 now_ts = _now_str()
 
                 if match_id is not None and match_id in by_id:
@@ -849,6 +962,9 @@ class LeadsDatabase:
                         ig_idx[inc_ig.lower()] = new_id
                     for u in inc_urls:
                         url_idx[u.split("?")[0].rstrip("/")] = new_id
+                    nk = norm_company_key(new_dict["name"], new_dict["entity_type"])
+                    if nk and nk not in name_idx:
+                        name_idx[nk] = new_id
                     if not new_dict["is_deleted"]:
                         new_leads.append(new_dict)
                     inserted += 1

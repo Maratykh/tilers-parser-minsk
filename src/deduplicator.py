@@ -7,8 +7,33 @@ from pathlib import Path
 from src.models import ContactRecord
 
 
+_GENERIC_NAMES = {
+    "алексей", "андрей", "иван", "сергей", "дмитрий", "александр", "максим", "артем", "артём",
+    "николай", "павел", "роман", "евгений", "виктор", "владимир", "олег", "игорь", "денис",
+    "антон", "владислав", "кирилл", "михаил", "юрий", "василий", "виталий", "вадим", "петр", "пётр",
+    "мастер", "плиточник", "ремонт", "бригада", "услуги", "укладкаплитки", "сантехник", "электрик",
+}
+
+
 def _norm_name(name: str) -> str:
     return re.sub(r"[^a-zа-яё0-9]", "", (name or "").lower())
+
+
+def norm_company_key(name: str, entity_type: str = "") -> str:
+    """Return normalized deduplication key for distinct brand/company/full names, or '' if generic."""
+    raw = (name or "").lower().strip()
+    # Strip common legal prefixes so 'ООО "ААЛЬФУС"' and 'ААЛЬФУС' match
+    raw = re.sub(r"\b(?:ооо|чуп|одо|зао|оао|уп|ип|чсуп|чтуп|чпуп|сп)\b", " ", raw)
+    cleaned = re.sub(r"[^a-zа-яё0-9]", "", raw)
+    if not cleaned:
+        return ""
+    if cleaned in _GENERIC_NAMES:
+        return ""
+    if entity_type == "компания" and len(cleaned) >= 4:
+        return cleaned
+    if len(cleaned) >= 5:
+        return cleaned
+    return ""
 
 
 def _merge_two(base: ContactRecord, incoming: ContactRecord) -> ContactRecord:
@@ -55,6 +80,7 @@ def deduplicate_records(records: list[ContactRecord]) -> tuple[list[ContactRecor
     phone_idx: dict[str, int] = {}
     ig_idx: dict[str, int] = {}
     name_url_idx: dict[tuple[str, str], int] = {}
+    company_idx: dict[str, int] = {}
     merged_count = 0
 
     for rec in records:
@@ -70,6 +96,11 @@ def deduplicate_records(records: list[ContactRecord]) -> tuple[list[ContactRecor
             ig_key = rec.instagram.lower()
             if ig_key in ig_idx:
                 match_i = ig_idx[ig_key]
+
+        if match_i is None:
+            ck = norm_company_key(rec.name, rec.entity_type)
+            if ck and ck in company_idx:
+                match_i = company_idx[ck]
 
         if match_i is None and rec.name and rec.source_url:
             nu_key = (_norm_name(rec.name), rec.source_url.split("?")[0].rstrip("/"))
@@ -90,6 +121,9 @@ def deduplicate_records(records: list[ContactRecord]) -> tuple[list[ContactRecor
                 phone_idx[p] = idx
         if merged_rec.instagram:
             ig_idx[merged_rec.instagram.lower()] = idx
+        ck = norm_company_key(merged_rec.name, merged_rec.entity_type)
+        if ck and ck not in company_idx:
+            company_idx[ck] = idx
         if merged_rec.name and merged_rec.source_url:
             name_url_idx[(_norm_name(merged_rec.name), merged_rec.source_url.split("?")[0].rstrip("/"))] = idx
 

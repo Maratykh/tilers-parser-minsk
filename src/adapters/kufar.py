@@ -161,6 +161,7 @@ class KufarAdapter(BaseAdapter):
         session = self._build_session()
         records: list[ContactRecord] = []
         seen_ad_ids: set[str] = set()
+        seen_accounts: set[str] = set()
 
         # rgn=7 (Minsk), rgn=5 (Minsk Region)
         regions = (7, 5)
@@ -186,20 +187,31 @@ class KufarAdapter(BaseAdapter):
                     seen_ad_ids.add(ad_id)
 
                     ad_link = ad.get("ad_link") or f"https://www.kufar.by/item/{ad_id}"
-                    if ad_link in seen_urls:
+                    account_id = str(ad.get("account_id") or "").strip()
+                    seller_url = f"https://www.kufar.by/user/{account_id}" if account_id else ""
+                    if ad_link in seen_urls or (seller_url and seller_url in seen_urls):
                         continue
+                    if account_id and account_id in seen_accounts:
+                        continue
+                    if account_id:
+                        seen_accounts.add(account_id)
 
                     subject = str(ad.get("subject") or "").strip()
                     body_short = str(ad.get("body_short") or ad.get("body") or "").strip()
                     ad_params = ad.get("ad_parameters") or []
                     acc_params = ad.get("account_parameters") or []
 
-                    region_str = self._extract_param(ad_params, "region") or self._extract_param(ad_params, "area")
+                    region_str = (
+                        self._extract_param(ad_params, "region")
+                        or self._extract_param(ad_params, "area")
+                        or self._extract_param(acc_params, "company_address")
+                    )
                     if not region_str:
                         region_str = "Минск" if rgn == 7 else "Минская область"
 
                     author_name = self._extract_param(acc_params, "name") or subject
-                    is_company = bool(ad.get("company_ad"))
+                    vat_number = self._extract_param(acc_params, "vat_number")
+                    is_company = bool(ad.get("company_ad")) or bool(vat_number)
 
                     price_raw = ad.get("price_byn")
                     price_str = ""
@@ -225,8 +237,14 @@ class KufarAdapter(BaseAdapter):
                         continue
 
                     full_desc = f"{subject}. {description}".strip(". ")
+                    if vat_number:
+                        full_desc = f"{full_desc} (УНП: {vat_number})"
                     if is_promoted:
                         full_desc = f"[Продвигается на Куфаре] {full_desc}"
+
+                    all_urls = [ad_link]
+                    if seller_url:
+                        all_urls.append(seller_url)
 
                     rec = ContactRecord(
                         name=author_name,
@@ -238,6 +256,7 @@ class KufarAdapter(BaseAdapter):
                         description=full_desc,
                         price=price_str,
                         source_url=ad_link,
+                        all_source_urls=all_urls,
                     )
                     norm_rec = enrich_and_normalize_record(rec)
                     records.append(norm_rec)
