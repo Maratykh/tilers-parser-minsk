@@ -192,6 +192,7 @@
     <div class="brand">
       <span>🎯 LeadParser CRM</span>
       <span class="tag">Минск и область • Без сайта</span>
+      <button class="btn btn-dark btn-xs" id="shareUrlBtn" onclick="copyShareUrl()" title="Нажмите, чтобы скопировать ссылку для соседа по Wi-Fi">📡 Для соседа: ...</button>
     </div>
     <div class="header-actions">
       <button class="btn btn-dark" onclick="openSettings()">⚙ Шаблон сообщения и Telegram</button>
@@ -280,6 +281,12 @@
           <option value="Отказ">Отказ</option>
           <option value="Клиент">Клиент</option>
         </select>
+        <select id="fltAssignee" onchange="loadLeads()">
+          <option value="">Все менеджеры</option>
+          <option value="__unassigned__">Никто не взял</option>
+          <option value="Я">Взял: Я</option>
+          <option value="Сосед">Взял: Сосед</option>
+        </select>
         <button class="btn btn-outline btn-xs" onclick="clearNewFlags()" title="Убрать значок «Новый» со всех текущих записей">Сбросить «Новые»</button>
       </div>
     </div>
@@ -292,7 +299,7 @@
             <th>Мастер / Контора</th>
             <th>Контакты и связь в 1 клик</th>
             <th>Описание и цена</th>
-            <th>Статус CRM</th>
+            <th>Статус / Кто ведёт</th>
             <th>Заметка</th>
             <th>Действия</th>
           </tr>
@@ -369,6 +376,13 @@
       navigator.clipboard.writeText(text).then(() => showToast(label || 'Скопировано в буфер!'));
     }
 
+    let shareUrl = '';
+    let isEditingNote = false;
+
+    function copyShareUrl() {
+      if (shareUrl) copyText(shareUrl, `Ссылка скопирована: ${shareUrl}`);
+    }
+
     function buildFilterParams() {
       const params = new URLSearchParams();
       if (document.getElementById('fltNew').checked) params.set('only_new', 'true');
@@ -377,6 +391,8 @@
       if (et) params.set('entity_type', et);
       const st = document.getElementById('fltStatus').value;
       if (st) params.set('crm_status', st);
+      const asg = document.getElementById('fltAssignee').value;
+      if (asg) params.set('assignee', asg);
       const q = document.getElementById('searchInput').value.trim();
       if (q) params.set('search', q);
       return params;
@@ -470,12 +486,19 @@
               ${lead.price ? `<div style="margin-top:4px; font-weight:600; color:#0f766e;">💰 ${esc(lead.price)}</div>` : ''}
             </td>
             <td>
-              <select class="status-select status-${esc(lead.crm_status)}" onchange="updateStatus(${lead.id}, this)">
-                ${statusOptions}
-              </select>
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                <select class="status-select status-${esc(lead.crm_status)}" onchange="updateStatus(${lead.id}, this)">
+                  ${statusOptions}
+                </select>
+                <select style="font-size:12px; padding:5px 8px;" onchange="updateAssignee(${lead.id}, this.value)">
+                  <option value="" ${!lead.assignee ? 'selected' : ''}>👤 Не назначен</option>
+                  <option value="Я" ${lead.assignee === 'Я' ? 'selected' : ''}>👤 Взял: Я</option>
+                  <option value="Сосед" ${lead.assignee === 'Сосед' ? 'selected' : ''}>👤 Взял: Сосед</option>
+                </select>
+              </div>
             </td>
             <td>
-              <textarea class="note-box" placeholder="Заметка по звонку..." onblur="updateNote(${lead.id}, this.value)">${esc(lead.notes || '')}</textarea>
+              <textarea class="note-box" placeholder="Заметка по звонку..." onfocus="isEditingNote=true" onblur="isEditingNote=false; updateNote(${lead.id}, this.value)">${esc(lead.notes || '')}</textarea>
             </td>
             <td>
               <div style="display:flex; flex-direction:column; gap:6px;">
@@ -501,6 +524,15 @@
         updateStats(data.stats);
         showToast(`Статус обновлён: ${val}`);
       }
+    }
+
+    async function updateAssignee(id, val) {
+      const resp = await fetch(`/api/leads/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assignee: val }),
+      });
+      if (resp.ok) showToast(val ? `Назначено: ${val}` : 'Снято с менеджера');
     }
 
     async function updateNote(id, notesVal) {
@@ -629,10 +661,27 @@
       }
     }
 
+    async function loadNetworkInfo() {
+      try {
+        const resp = await fetch('/api/network-info');
+        const data = await resp.json();
+        shareUrl = data.share_url || '';
+        const btn = document.getElementById('shareUrlBtn');
+        if (shareUrl) btn.textContent = `📡 Для соседа: ${shareUrl}`;
+      } catch (e) {}
+    }
+
     (async function init() {
+      await loadNetworkInfo();
       await loadSettings();
       await loadLeads();
       pollScrapeStatus();
+      // Auto-refresh every 8s so both partners see live updates (paused while editing a note)
+      setInterval(() => {
+        if (!isEditingNote && !document.getElementById('settingsModal').classList.contains('open')) {
+          loadLeads();
+        }
+      }, 8000);
     })();
   </script>
 </body>

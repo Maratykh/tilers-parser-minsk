@@ -64,12 +64,17 @@ class LeadsDatabase:
                     all_source_urls TEXT NOT NULL DEFAULT '[]',
                     collected_at TEXT NOT NULL DEFAULT '',
                     crm_status TEXT NOT NULL DEFAULT 'Новый',
+                    assignee TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
                     is_new INTEGER NOT NULL DEFAULT 1,
                     updated_at TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+            # Safe migration for existing databases
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
+            if "assignee" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS app_settings (
@@ -129,6 +134,7 @@ class LeadsDatabase:
             "all_source_urls": json.loads(row["all_source_urls"] or "[]"),
             "collected_at": row["collected_at"],
             "crm_status": row["crm_status"],
+            "assignee": row["assignee"] if "assignee" in row.keys() else "",
             "notes": row["notes"],
             "is_new": bool(row["is_new"]),
             "updated_at": row["updated_at"],
@@ -328,6 +334,7 @@ class LeadsDatabase:
         only_with_phone: bool = False,
         entity_type: str = "",
         crm_status: str = "",
+        assignee: str = "",
         search: str = "",
         only_without_website: bool = True,
     ) -> list[dict[str, Any]]:
@@ -346,6 +353,12 @@ class LeadsDatabase:
         if crm_status:
             clauses.append("crm_status = ?")
             params.append(crm_status)
+        if assignee:
+            if assignee == "__unassigned__":
+                clauses.append("trim(assignee) = ''")
+            else:
+                clauses.append("assignee = ?")
+                params.append(assignee)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM leads {where_sql} ORDER BY is_new DESC, id DESC"
@@ -399,6 +412,7 @@ class LeadsDatabase:
         self,
         lead_id: int,
         crm_status: str | None = None,
+        assignee: str | None = None,
         notes: str | None = None,
         is_new: int | None = None,
     ) -> dict[str, Any] | None:
@@ -412,6 +426,9 @@ class LeadsDatabase:
             params.append(crm_status)
             if crm_status != "Новый" and is_new is None:
                 sets.append("is_new = 0")
+        if assignee is not None:
+            sets.append("assignee = ?")
+            params.append(assignee.strip())
         if notes is not None:
             sets.append("notes = ?")
             params.append(notes)

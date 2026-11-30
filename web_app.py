@@ -74,6 +74,7 @@ class ScrapeRequest(BaseModel):
 
 class LeadUpdateRequest(BaseModel):
     crm_status: str | None = None
+    assignee: str | None = None
     notes: str | None = None
     is_new: bool | None = None
 
@@ -195,6 +196,7 @@ def api_list_leads(
     only_with_phone: bool = Query(False),
     entity_type: str = Query(""),
     crm_status: str = Query(""),
+    assignee: str = Query(""),
     search: str = Query(""),
 ) -> dict[str, Any]:
     leads = db.list_leads(
@@ -202,6 +204,7 @@ def api_list_leads(
         only_with_phone=only_with_phone,
         entity_type=entity_type,
         crm_status=crm_status,
+        assignee=assignee,
         search=search,
         only_without_website=True,
     )
@@ -214,6 +217,7 @@ def api_update_lead(lead_id: int, payload: LeadUpdateRequest) -> dict[str, Any]:
         updated = db.update_lead(
             lead_id=lead_id,
             crm_status=payload.crm_status,
+            assignee=payload.assignee,
             notes=payload.notes,
             is_new=int(payload.is_new) if payload.is_new is not None else None,
         )
@@ -306,6 +310,28 @@ def api_export_xlsx(
     )
 
 
+def _get_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+
+
+_server_port = 8765
+
+
+@app.get("/api/network-info")
+def api_network_info() -> dict[str, str]:
+    lan_ip = _get_lan_ip()
+    return {
+        "lan_ip": lan_ip,
+        "port": str(_server_port),
+        "share_url": f"http://{lan_ip}:{_server_port}",
+    }
+
+
 def _is_port_open(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
@@ -313,20 +339,22 @@ def _is_port_open(host: str, port: int) -> bool:
 
 
 def main() -> None:
+    global _server_port
     parser = argparse.ArgumentParser(description="LeadParser CRM Local Web Server")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+    _server_port = args.port
 
-    url = f"http://{args.host}:{args.port}"
-    if _is_port_open(args.host, args.port):
+    local_url = f"http://127.0.0.1:{args.port}"
+    if _is_port_open("127.0.0.1", args.port):
         if not args.no_browser:
-            webbrowser.open(url)
+            webbrowser.open(local_url)
         return
 
     if not args.no_browser:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.2, lambda: webbrowser.open(local_url)).start()
 
     uvicorn.run(app, host=args.host, port=args.port, log_level="info", use_colors=False)
 
