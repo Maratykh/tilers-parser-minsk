@@ -90,7 +90,7 @@ IG_SESSION_FILE=data/ig_session.json
 PROXY_URL=
 
 # Настройки по умолчанию
-HEADLESS=false
+HEADLESS=true
 REQUEST_DELAY_MIN=2.0
 REQUEST_DELAY_MAX=5.0
 ```
@@ -104,14 +104,14 @@ REQUEST_DELAY_MAX=5.0
 python main.py --sources kufar --limit 5
 ```
 
-**Сбор с Яндекс Карт и Куфара в видимом окне браузера (удобно, если Яндекс покажет SmartCaptcha):**
+**Сбор с Яндекс Карт и Куфара в фоне (без всплывающего окна браузера):**
 ```powershell
-python main.py --sources yandex,kufar --limit 20 --no-headless
+python main.py --sources yandex,kufar --limit 20
 ```
 
 **Полный сбор со всех трёх площадок:**
 ```powershell
-python main.py --sources yandex,kufar,instagram --no-headless
+python main.py --sources yandex,kufar,instagram
 ```
 
 **Дозагрузка новых контактов без повторного парсинга уже собранных ссылок (`--resume`):**
@@ -132,7 +132,7 @@ python main.py --sources yandex,kufar --include-with-website
 | --- | --- | --- | --- |
 | `--sources` | `-s` | `yandex,kufar,instagram` | Источники через запятую (`yandex`, `kufar`, `instagram`) |
 | `--limit` | `-l` | без лимита | Максимум записей с каждого источника |
-| `--headless / --no-headless` | — | из `.env` (`false`) | Скрытый или видимый режим браузера Playwright |
+| `--headless / --no-headless` | — | из `.env` (`true`) | Скрытый (фоновый) или видимый режим браузера Playwright |
 | `--resume` | `-r` | `false` | Пропустить URL, уже сохранённые в чекпоинте |
 | `--proxy` | — | из `.env` | Переопределить прокси (`http://user:pass@host:port`) |
 | `--output` | `-o` | `tilers_minsk` | Базовое имя итоговых файлов `.csv` и `.xlsx` |

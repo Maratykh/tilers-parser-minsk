@@ -104,7 +104,7 @@ class Settings:
     )
     proxy_url: str = field(default_factory=lambda: os.getenv("PROXY_URL", "").strip())
     headless: bool = field(
-        default_factory=lambda: os.getenv("HEADLESS", "false").strip().lower() in ("1", "true", "yes")
+        default_factory=lambda: os.getenv("HEADLESS", "true").strip().lower() in ("1", "true", "yes")
     )
     delay_min: float = field(default_factory=lambda: float(os.getenv("REQUEST_DELAY_MIN", "2.0")))
     delay_max: float = field(default_factory=lambda: float(os.getenv("REQUEST_DELAY_MAX", "5.0")))
