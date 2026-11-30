@@ -377,12 +377,16 @@ def _run_scrape_job(req: ScrapeRequest) -> None:
 
             adapter = adapter_map[src_key]
             try:
+                extra_kwargs: dict[str, Any] = {}
+                if src_key == "yandex":
+                    extra_kwargs["skip_with_website"] = req.only_without_website
                 adapter.collect(
                     queries=queries,
                     limit=req.limit,
                     seen_urls=seen_urls,
                     on_record=_handle_record,
                     should_stop=_scrape_cancel_event.is_set,
+                    **extra_kwargs,
                 )
             except Exception as exc:
                 logger.error("Ошибка источника %s: %s", src_key, exc)
@@ -430,11 +434,28 @@ def api_create_niche(payload: NicheCreateRequest) -> dict[str, Any]:
     return {"niche": niche, "niches": db.list_niches()}
 
 
+@app.post("/api/niches/clear")
+def api_clear_niche(niche: str = Query("")) -> dict[str, Any]:
+    cleared = db.clear_niche_leads(niche=niche)
+    _trigger_async_sync()
+    return {"cleared": cleared, "stats": db.get_stats(niche=niche)}
+
+
+@app.delete("/api/niches/{name}")
+def api_delete_niche(name: str) -> dict[str, Any]:
+    ok = db.delete_niche(name)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Вкладка не найдена")
+    _trigger_async_sync()
+    return {"deleted": True, "niches": db.list_niches()}
+
+
 @app.get("/api/leads")
 def api_list_leads(
     only_new: bool = Query(False),
     only_with_phone: bool = Query(False),
     only_hot: bool = Query(False),
+    only_without_website: bool = Query(True),
     entity_type: str = Query(""),
     crm_status: str = Query(""),
     assignee: str = Query(""),
@@ -452,12 +473,12 @@ def api_list_leads(
         niche=niche,
         search=search,
         sort_by=sort_by,
-        only_without_website=True,
+        only_without_website=only_without_website,
     )
     return {
         "leads": leads,
-        "stats": db.get_stats(niche=niche),
-        "niches": db.list_niches(),
+        "stats": db.get_stats(niche=niche, only_without_website=only_without_website),
+        "niches": db.list_niches(only_without_website=only_without_website),
         "statuses": list(CRM_STATUSES),
     }
 
@@ -601,6 +622,7 @@ def api_export_xlsx(
     only_new: bool = Query(False),
     only_with_phone: bool = Query(False),
     only_hot: bool = Query(False),
+    only_without_website: bool = Query(True),
     entity_type: str = Query(""),
     crm_status: str = Query(""),
     assignee: str = Query(""),
@@ -618,7 +640,7 @@ def api_export_xlsx(
         niche=niche,
         search=search,
         sort_by=sort_by,
-        only_without_website=True,
+        only_without_website=only_without_website,
     )
     xlsx_bytes = export_crm_xlsx_bytes(leads)
     filename = f"leads_minsk_{time.strftime('%Y%m%d_%H%M')}.xlsx"

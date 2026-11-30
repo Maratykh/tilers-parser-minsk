@@ -103,13 +103,18 @@ class LeadsDatabase:
             )
             default_niches = [
                 ("Плиточники", "плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ"),
-                ("Секонды", "секонд хенд, секонд-хенд, сток одежды, комиссионный магазин"),
+                ("Секонды", "селективный секонд, винтажный магазин, винтаж, секонд хенд"),
+                ("Балконы", "остекление балконов, отделка балкона, утепление лоджии"),
             ]
             for n_name, n_kw in default_niches:
                 conn.execute(
                     "INSERT OR IGNORE INTO niches (name, keywords) VALUES (?, ?)",
                     (n_name, n_kw),
                 )
+            conn.execute(
+                "UPDATE niches SET keywords = ? WHERE name = 'Секонды' AND keywords = 'секонд хенд, секонд-хенд, сток одежды, комиссионный магазин'",
+                ("селективный секонд, винтажный магазин, винтаж, секонд хенд",),
+            )
 
             conn.execute(
                 """
@@ -214,12 +219,13 @@ class LeadsDatabase:
             "niche": row["niche"] if "niche" in keys else "Плиточники",
         }
 
-    def list_niches(self) -> list[dict[str, Any]]:
+    def list_niches(self, only_without_website: bool = True) -> list[dict[str, Any]]:
+        site_clause = " AND trim(website) = ''" if only_without_website else ""
         with self._connect() as conn:
             counts = {
                 r["niche"]: r["cnt"]
                 for r in conn.execute(
-                    "SELECT niche, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0 AND trim(website) = '' GROUP BY niche"
+                    f"SELECT niche, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0{site_clause} GROUP BY niche"
                 ).fetchall()
             }
             rows = conn.execute("SELECT id, name, keywords FROM niches ORDER BY id ASC").fetchall()
@@ -244,8 +250,26 @@ class LeadsDatabase:
             row = conn.execute("SELECT id, name, keywords FROM niches WHERE name = ?", (clean_name,)).fetchone()
             return {"id": row["id"], "name": row["name"], "keywords": row["keywords"]}
 
+    def clear_niche_leads(self, niche: str = "") -> int:
+        """Soft-delete all leads in the given niche (or all leads if niche=='')."""
+        now_ts = _now_str()
+        with self._connect() as conn:
+            if niche:
+                cur = conn.execute(
+                    "UPDATE leads SET is_deleted = 1, updated_at = ?, crm_updated_at = ? WHERE is_deleted = 0 AND niche = ?",
+                    (now_ts, now_ts, niche),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE leads SET is_deleted = 1, updated_at = ?, crm_updated_at = ? WHERE is_deleted = 0",
+                    (now_ts, now_ts),
+                )
+            conn.commit()
+            return cur.rowcount
+
     def delete_niche(self, name: str) -> bool:
         clean_name = name.strip()
+        self.clear_niche_leads(clean_name)
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM niches WHERE name = ?", (clean_name,))
             conn.commit()
@@ -952,28 +976,29 @@ class LeadsDatabase:
             conn.commit()
             return cur.rowcount > 0
 
-    def get_stats(self, niche: str = "") -> dict[str, Any]:
+    def get_stats(self, niche: str = "", only_without_website: bool = True) -> dict[str, Any]:
         niche_clause = " AND niche = ?" if niche else ""
+        site_clause = " AND trim(website) = ''" if only_without_website else ""
         niche_params: tuple[Any, ...] = (niche,) if niche else ()
         with self._connect() as conn:
             total = conn.execute(
-                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = ''{niche_clause}",
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0{site_clause}{niche_clause}",
                 niche_params,
             ).fetchone()[0]
             new_cnt = conn.execute(
-                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND is_new = 1{niche_clause}",
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0{site_clause} AND is_new = 1{niche_clause}",
                 niche_params,
             ).fetchone()[0]
             hot_cnt = conn.execute(
-                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND priority = 'Горячий'{niche_clause}",
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0{site_clause} AND priority = 'Горячий'{niche_clause}",
                 niche_params,
             ).fetchone()[0]
             phone_cnt = conn.execute(
-                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0 AND trim(website) = '' AND trim(phone_primary) != ''{niche_clause}",
+                f"SELECT COUNT(*) FROM leads WHERE is_deleted = 0{site_clause} AND trim(phone_primary) != ''{niche_clause}",
                 niche_params,
             ).fetchone()[0]
             rows = conn.execute(
-                f"SELECT crm_status, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0 AND trim(website) = ''{niche_clause} GROUP BY crm_status",
+                f"SELECT crm_status, COUNT(*) AS cnt FROM leads WHERE is_deleted = 0{site_clause}{niche_clause} GROUP BY crm_status",
                 niche_params,
             ).fetchall()
             by_status = {r["crm_status"]: r["cnt"] for r in rows}

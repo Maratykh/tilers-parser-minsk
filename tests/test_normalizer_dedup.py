@@ -269,3 +269,17 @@ def test_niches_isolation_and_sorting(tmp_path: Path):
     # Sorting by phone puts record with phone first
     by_phone = db.list_leads(sort_by="phone")
     assert by_phone[0]["phone_primary"] == "+375291111111"
+
+    # Toggle only_without_website=False shows leads with websites too
+    r_with_site = enrich_and_normalize_record(
+        ContactRecord(name="Секонд с сайтом", sources=["yandex_maps"], website="https://second.by", source_url="https://yandex.by/org/3")
+    )
+    db.upsert_records([r_with_site], only_without_website=False, niche="Секонды")
+    assert len(db.list_leads(niche="Секонды", only_without_website=True)) == 1
+    assert len(db.list_leads(niche="Секонды", only_without_website=False)) == 2
+
+    # Clear niche wipes only that niche
+    cleared = db.clear_niche_leads("Секонды")
+    assert cleared == 2
+    assert len(db.list_leads(niche="Секонды", only_without_website=False)) == 0
+    assert len(db.list_leads(niche="Плиточники")) == 1
