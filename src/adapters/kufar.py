@@ -29,6 +29,15 @@ _TILER_KEYWORDS = (
     "облицов",
 )
 
+_VACANCY_KEYWORDS = (
+    "требуется плиточник",
+    "требуются плиточники",
+    "вакансия",
+    "ищем плиточника",
+    "приглашаем на работу",
+    "на постоянную работу",
+)
+
 
 class KufarAdapter(BaseAdapter):
     """Kufar.by Services adapter using public search JSON API with HTML __NEXT_DATA__ fallback."""
@@ -201,6 +210,8 @@ class KufarAdapter(BaseAdapter):
                     combined_text = f"{subject} {description}".lower()
 
                     if not any(kw in combined_text for kw in _TILER_KEYWORDS):
+                        continue
+                    if any(vk in combined_text for vk in _VACANCY_KEYWORDS):
                         continue
                     if not is_minsk_or_region(region_str, description):
                         continue

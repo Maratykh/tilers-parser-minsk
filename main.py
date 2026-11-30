@@ -157,6 +157,7 @@ def run(
     if only_without_website:
         table.add_row("Отфильтровано (есть сайт)", str(excluded_with_site))
     table.add_row("Итого уникальных контактов", str(len(export_list)))
+    table.add_row("HTML отчёт (в браузере)", str(csv_path.with_suffix(".html")))
     table.add_row("CSV файл", str(csv_path))
     table.add_row("Excel файл", str(xlsx_path))
     console.print(table)
