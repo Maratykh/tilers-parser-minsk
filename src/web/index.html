@@ -318,6 +318,14 @@
           <option value="Марат">Взял: Марат</option>
           <option value="Кирилл">Взял: Кирилл</option>
         </select>
+        <select id="fltSource" onchange="loadLeads()" title="Фильтр по площадке">
+          <option value="">Все площадки</option>
+          <option value="kufar">Куфар</option>
+          <option value="onliner">Услуги Онлайнер</option>
+          <option value="yandex_maps">Яндекс Карты</option>
+          <option value="2gis">2ГИС</option>
+          <option value="instagram">Instagram</option>
+        </select>
         <select id="fltSort" onchange="loadLeads()" title="Сортировка списка">
           <option value="priority">🔥 По приоритету</option>
           <option value="newest">🆕 Сначала новые</option>
@@ -506,6 +514,8 @@
       if (st) params.set('crm_status', st);
       const asg = document.getElementById('fltAssignee').value;
       if (asg) params.set('assignee', asg);
+      const src = document.getElementById('fltSource').value;
+      if (src) params.set('source', src);
       const q = document.getElementById('searchInput').value.trim();
       if (q) params.set('search', q);
       return params;

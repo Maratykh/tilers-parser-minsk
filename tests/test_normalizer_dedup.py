@@ -361,3 +361,5 @@ def test_solo_handyman_filter(tmp_path: Path):
     assert "Винтаж стиль" in names
     mebel = [l for l in leads if l["name"] == "МебельПро"][0]
     assert mebel["priority"] == "Горячий"
+    assert len(db.list_leads(niche="Кухни и шкафы (цех)", source="kufar")) == 1
+    assert len(db.list_leads(niche="Кухни и шкафы (цех)", source="yandex_maps")) == 1

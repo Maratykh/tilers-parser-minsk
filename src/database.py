@@ -999,6 +999,7 @@ class LeadsDatabase:
         entity_type: str = "",
         crm_status: str = "",
         assignee: str = "",
+        source: str = "",
         niche: str = "",
         search: str = "",
         sort_by: str = "priority",
@@ -1052,6 +1053,10 @@ class LeadsDatabase:
                 it for it in items
                 if not is_solo_handyman(it["name"], it["entity_type"], it["description"], it["rating_or_followers"])
             ]
+
+        if source.strip():
+            src_q = source.strip().lower()
+            items = [it for it in items if src_q in [s.lower() for s in (it.get("sources") or [])]]
 
         if search.strip():
             q = search.strip().lower()
