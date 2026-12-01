@@ -318,3 +318,46 @@ def test_company_name_and_kufar_account_dedup(tmp_path: Path):
     assert res["inserted"] == 3
     assert res["merged"] == 1
     assert len(db.list_leads(niche="Плиточники")) == 3
+
+
+def test_solo_handyman_filter(tmp_path: Path):
+    db = LeadsDatabase(tmp_path / "solo_filter.db")
+    solo = enrich_and_normalize_record(
+        ContactRecord(
+            name="Вася",
+            entity_type="частник",
+            sources=["kufar"],
+            description="Собираю шкафы недорого, работаю один",
+            source_url="https://www.kufar.by/item/501",
+        )
+    )
+    workshop = enrich_and_normalize_record(
+        ContactRecord(
+            name="МебельПро",
+            entity_type="частник",
+            sources=["kufar"],
+            phone_primary="+375291234567",
+            description="Шкафы купе на заказ, собственное производство и цех, договор, рассрочка",
+            source_url="https://www.kufar.by/item/502",
+        )
+    )
+    shop = enrich_and_normalize_record(
+        ContactRecord(
+            name="Винтаж стиль",
+            entity_type="неизвестно",
+            sources=["yandex_maps"],
+            phone_primary="+375293697110",
+            source_url="https://yandex.by/maps/org/503",
+        )
+    )
+
+    res = db.upsert_records([solo, workshop, shop], niche="Кухни и шкафы (цех)", skip_solo=True)
+    assert res["excluded_solo"] == 1
+    assert res["inserted"] == 2
+    leads = db.list_leads(niche="Кухни и шкафы (цех)")
+    names = {l["name"] for l in leads}
+    assert "Вася" not in names
+    assert "МебельПро" in names
+    assert "Винтаж стиль" in names
+    mebel = [l for l in leads if l["name"] == "МебельПро"][0]
+    assert mebel["priority"] == "Горячий"

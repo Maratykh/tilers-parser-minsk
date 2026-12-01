@@ -8,7 +8,7 @@ from typing import Any
 
 from src.deduplicator import norm_company_key
 from src.models import ContactRecord
-from src.normalizer import compute_lead_priority, normalize_phone
+from src.normalizer import compute_lead_priority, is_solo_handyman, normalize_phone
 
 CRM_STATUSES: tuple[str, ...] = (
     "Новый",
@@ -20,9 +20,10 @@ CRM_STATUSES: tuple[str, ...] = (
 )
 
 DEFAULT_MESSAGE_TEMPLATE = (
-    "Здравствуйте, {name}! Нашёл ваше объявление по услугам в Минске. "
-    "У вас сейчас нет отдельного сайта — могу сделать аккуратный сайт-визитку под ключ "
-    "с формой заявок, чтобы клиенты находили вас в Google и Яндексе. Если актуально, покажу примеры работ."
+    "Здравствуйте, {name}! Увидел вас в поиске по Минску. "
+    "У вас нет отдельного квиз-сайта — мы делаем под ключ связку квиз-сайт + реклама в Яндекс.Директ, "
+    "чтобы у вашей бригады/цеха был стабильный поток заявок на замеры каждую неделю без простоя. "
+    "Если актуально, скину примеры и расчёт по заявкам."
 )
 
 
@@ -104,8 +105,14 @@ class LeadsDatabase:
             )
             default_niches = [
                 ("Плиточники", "плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ"),
+                ("Стяжка и штукатурка", "полусухая стяжка пола, механизированная штукатурка, машинная штукатурка"),
+                ("Кухни и шкафы (цех)", "кухни на заказ производство, шкафы купе собственное производство, корпусная мебель цех"),
+                ("Заборы и ворота", "заборы под ключ, откатные ворота, навесы для авто, укладка тротуарной плитки"),
+                ("Скважины и септики", "бурение скважин, монтаж септиков, местная канализация, водоснабжение дома"),
+                ("Балконы и террасы", "остекление террас и беседок, утепление и отделка лоджии под ключ, балкон под ключ"),
+                ("Бани и беседки", "бани под ключ, баня бочка, каркасные бани, беседки под ключ"),
+                ("Антикор и детейлинг", "антикоррозийная обработка авто, оклейка авто пленкой, детейлинг"),
                 ("Секонды", "селективный секонд, винтажный магазин, винтаж, секонд хенд"),
-                ("Балконы", "остекление балконов, отделка балкона, утепление лоджии"),
             ]
             for n_name, n_kw in default_niches:
                 conn.execute(
@@ -547,12 +554,14 @@ class LeadsDatabase:
         only_without_website: bool = True,
         mark_previous_old: bool = False,
         niche: str = "Плиточники",
+        skip_solo: bool = False,
     ) -> dict[str, Any]:
         """Insert or merge newly scraped ContactRecords into SQLite within a niche, ignoring blacklisted items."""
         inserted = 0
         merged = 0
         excluded_with_site = 0
         excluded_blacklisted = 0
+        excluded_solo = 0
         new_leads: list[dict[str, Any]] = []
         clean_niche = (niche or "Плиточники").strip() or "Плиточники"
 
@@ -571,6 +580,10 @@ class LeadsDatabase:
             for rec in records:
                 if only_without_website and (rec.website or "").strip():
                     excluded_with_site += 1
+                    continue
+
+                if skip_solo and is_solo_handyman(rec.name, rec.entity_type, rec.description, rec.rating_or_followers):
+                    excluded_solo += 1
                     continue
 
                 rec_phones = [p for p in [rec.phone_primary, *rec.phones_extra] if p]
@@ -738,6 +751,7 @@ class LeadsDatabase:
             "merged": merged,
             "excluded_with_site": excluded_with_site,
             "excluded_blacklisted": excluded_blacklisted,
+            "excluded_solo": excluded_solo,
             "new_leads": new_leads,
         }
 
@@ -981,6 +995,7 @@ class LeadsDatabase:
         only_new: bool = False,
         only_with_phone: bool = False,
         only_hot: bool = False,
+        only_business: bool = False,
         entity_type: str = "",
         crm_status: str = "",
         assignee: str = "",
@@ -1031,6 +1046,12 @@ class LeadsDatabase:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
             items = [self._row_to_dict(r) for r in rows]
+
+        if only_business:
+            items = [
+                it for it in items
+                if not is_solo_handyman(it["name"], it["entity_type"], it["description"], it["rating_or_followers"])
+            ]
 
         if search.strip():
             q = search.strip().lower()

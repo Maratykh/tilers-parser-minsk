@@ -240,9 +240,59 @@ _CREW_OR_TURNKEY_KW = (
     "чуп",
     "одо",
     "зао",
+    "оао",
+    "чпуп",
+    "чтуп",
+    "чсуп",
     "гарантия",
     "договор",
+    "цех",
+    "собственное производство",
+    "производство",
+    "станция",
+    "пневмонагнетатель",
+    "буровая",
+    "экскаватор",
+    "рассрочка",
+    "безнал",
+    "с ндс",
+    "унп:",
+    "шоурум",
+    "салон",
+    "мастерская",
 )
+
+_SOLO_MARKERS = (
+    "работаю один",
+    "делаю сам",
+    "без посредников сам",
+    "частный мастер",
+    "подработка",
+    "шабашк",
+)
+
+
+def is_solo_handyman(
+    name: str = "",
+    entity_type: str = "",
+    description: str = "",
+    rating_or_followers: str = "",
+) -> bool:
+    """Return True if record looks like a solo low-budget handyman rather than a crew/company/shop."""
+    combined = f"{name} {description}".lower()
+    if any(m in combined for m in _SOLO_MARKERS) and not any(kw in combined for kw in _CREW_OR_TURNKEY_KW):
+        return True
+    if entity_type != "частник":
+        return False
+    # Solo private person with no company/equipment/workshop/contract markers and < 10 orders
+    if any(kw in combined for kw in _CREW_OR_TURNKEY_KW):
+        return False
+    if "[продвигается на куфаре]" in combined:
+        return False
+    rev_match = re.search(r"(?:выполнил\s+(\d+)\s+заказ|(\d+)\s*(?:отзыв|оцен))", (rating_or_followers or "").lower())
+    if rev_match and int(rev_match.group(1) or rev_match.group(2) or 0) >= 10:
+        return False
+    return True
 
 
 def compute_lead_priority(
@@ -265,7 +315,7 @@ def compute_lead_priority(
 
     if any(kw in combined for kw in _CREW_OR_TURNKEY_KW) or entity_type == "компания":
         score += 2
-        reasons.append("Бригада / под ключ")
+        reasons.append("Цех / бригада / юрлицо")
 
     is_promoted = "[продвигается на куфаре]" in combined
     if is_promoted:
@@ -287,5 +337,11 @@ def compute_lead_priority(
         score += 1
         reasons.append("Onliner")
 
-    is_hot = score >= 4 or is_promoted or orders_or_reviews >= 15
+    if is_solo_handyman(name, entity_type, description, rating_or_followers):
+        score -= 2
+        reasons.append("Частник-одиночка")
+
+    is_hot = (score >= 4 or is_promoted or orders_or_reviews >= 15) and not is_solo_handyman(
+        name, entity_type, description, rating_or_followers
+    )
     return ("Горячий" if is_hot else "Обычный", " • ".join(reasons))

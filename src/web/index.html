@@ -240,12 +240,15 @@
           <label class="field-label">Ключевые слова (через запятую)</label>
           <input type="text" id="keywordsInput" value="плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ" />
           <div class="presets">
-            <span class="preset-chip" onclick="setKeywords('плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ')">Плиточники</span>
+            <span class="preset-chip" onclick="setKeywords('полусухая стяжка пола, механизированная штукатурка, машинная штукатурка')">Стяжка/штукатурка</span>
+            <span class="preset-chip" onclick="setKeywords('кухни на заказ производство, шкафы купе собственное производство, корпусная мебель цех')">Кухни/шкафы (цех)</span>
+            <span class="preset-chip" onclick="setKeywords('заборы под ключ, откатные ворота, навесы для авто, укладка тротуарной плитки')">Заборы/ворота</span>
+            <span class="preset-chip" onclick="setKeywords('бурение скважин, монтаж септиков, местная канализация, водоснабжение дома')">Скважины/септики</span>
+            <span class="preset-chip" onclick="setKeywords('остекление террас и беседок, утепление и отделка лоджии под ключ, балкон под ключ')">Балконы/террасы</span>
+            <span class="preset-chip" onclick="setKeywords('бани под ключ, баня бочка, каркасные бани, беседки под ключ')">Бани/беседки</span>
+            <span class="preset-chip" onclick="setKeywords('антикоррозийная обработка авто, оклейка авто пленкой, детейлинг')">Антикор/детейлинг</span>
             <span class="preset-chip" onclick="setKeywords('селективный секонд, винтажный магазин, винтаж, секонд хенд')">Секонды</span>
-            <span class="preset-chip" onclick="setKeywords('сантехник, установка сантехники, разводка труб, монтаж отопления')">Сантехники</span>
-            <span class="preset-chip" onclick="setKeywords('остекление балконов, отделка балкона, утепление лоджии')">Балконщики</span>
-            <span class="preset-chip" onclick="setKeywords('натяжные потолки, монтаж потолков')">Потолки</span>
-            <span class="preset-chip" onclick="setKeywords('электрик, электромонтажные работы')">Электрики</span>
+            <span class="preset-chip" onclick="setKeywords('плиточник, укладка плитки, облицовка плиткой, ремонт санузла под ключ')">Плиточники</span>
           </div>
         </div>
         <div>
@@ -271,6 +274,7 @@
         <label class="check-item"><input type="checkbox" id="srcInstagram" /> Instagram (из .env)</label>
         <span style="color:#cbd5e1">|</span>
         <label class="check-item"><input type="checkbox" id="chkNoWebsite" checked onchange="loadLeads()" /> Только без собственного сайта</label>
+        <label class="check-item" title="Исключать одиночных частников без УНП, цеха, бригады и техники"><input type="checkbox" id="chkSkipSolo" checked /> 🏭 Без одиночек (цеха / бригады)</label>
         <label class="check-item"><input type="checkbox" id="chkResume" checked /> Пропускать уже собранные</label>
         <label class="check-item"><input type="checkbox" id="chkHeadless" checked /> В фоне (без окна браузера)</label>
       </div>
@@ -291,6 +295,7 @@
           <input type="search" id="searchInput" placeholder="Поиск по имени, району, телефону, описанию или заметке..." oninput="debouncedLoad()" />
         </div>
         <label class="check-item"><input type="checkbox" id="fltHot" onchange="loadLeads()" /> 🔥 Только горячие</label>
+        <label class="check-item" title="Скрыть одиночных мастеров без цеха, бригады и юрлица"><input type="checkbox" id="fltBusiness" onchange="loadLeads()" /> 🏭 Без одиночек</label>
         <label class="check-item"><input type="checkbox" id="fltNew" onchange="loadLeads()" /> Только новые</label>
         <label class="check-item"><input type="checkbox" id="fltPhone" onchange="loadLeads()" /> Только с телефоном</label>
         <select id="fltType" onchange="loadLeads()">
@@ -356,6 +361,10 @@
         <div>
           <label class="field-label">Шаблон сообщения для WhatsApp / Telegram / копирования (поддерживается переменная {name})</label>
           <textarea id="tplInput" rows="4"></textarea>
+          <div class="presets" style="margin-top:6px;">
+            <span class="preset-chip" onclick="setOfferPreset('quiz')">Оффер: Квиз + Директ (цех / бригада)</span>
+            <span class="preset-chip" onclick="setOfferPreset('shop')">Оффер: Сайт для магазина / шоурума</span>
+          </div>
         </div>
         <hr style="border:none; border-top:1px solid var(--border); width:100%;" />
         <div class="muted"><strong>Уведомления в Telegram о новых найденных мастерах (по желанию)</strong></div>
@@ -447,7 +456,7 @@
         </button>
       `).join('');
       const addBtn = `<button class="tab-btn" style="border-style:dashed;" onclick="createTab()">+ Новая БД (вкладка)</button>`;
-      const delBtn = activeNiche && !['Плиточники', 'Секонды', 'Балконы'].includes(activeNiche)
+      const delBtn = activeNiche && activeNiche !== 'Плиточники'
         ? `<button class="btn btn-outline btn-xs" onclick="deleteActiveTab()" title="Удалить текущую вкладку">✕ Удалить вкладку</button>`
         : '';
       bar.innerHTML = allBtn + nicheBtns + addBtn + delBtn;
@@ -488,6 +497,7 @@
       params.set('sort_by', document.getElementById('fltSort').value || 'priority');
       params.set('only_without_website', document.getElementById('chkNoWebsite').checked ? 'true' : 'false');
       if (document.getElementById('fltHot').checked) params.set('only_hot', 'true');
+      if (document.getElementById('fltBusiness').checked) params.set('only_business', 'true');
       if (document.getElementById('fltNew').checked) params.set('only_new', 'true');
       if (document.getElementById('fltPhone').checked) params.set('only_with_phone', 'true');
       const et = document.getElementById('fltType').value;
@@ -721,6 +731,7 @@
         niche: targetNiche,
         limit: parseInt(document.getElementById('limitInput').value || '15', 10),
         only_without_website: document.getElementById('chkNoWebsite').checked,
+        skip_solo: document.getElementById('chkSkipSolo').checked,
         resume: document.getElementById('chkResume').checked,
         headless: document.getElementById('chkHeadless').checked,
       };
@@ -789,6 +800,15 @@
     async function loadSettings() {
       const resp = await fetch('/api/settings');
       currentSettings = await resp.json();
+    }
+
+    function setOfferPreset(kind) {
+      const box = document.getElementById('tplInput');
+      if (kind === 'quiz') {
+        box.value = 'Здравствуйте, {name}! Увидел вас в поиске по Минску. У вас нет отдельного квиз-сайта — мы запускаем под ключ связку квиз-сайт + реклама в Яндекс.Директ, чтобы у вашей бригады/цеха был стабильный поток заявок на замеры каждую неделю без простоя. Если актуально, скину примеры и расчёт.';
+      } else if (kind === 'shop') {
+        box.value = 'Здравствуйте, {name}! Нашёл ваш магазин в Минске. У вас сейчас нет отдельного сайта-каталога — можем сделать аккуратный сайт с картой и подборками, чтобы вас находили в Google и Яндексе, а не только на картах. Если интересно, покажу примеры.';
+      }
     }
 
     function openSettings() {

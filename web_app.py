@@ -233,6 +233,7 @@ class ScrapeRequest(BaseModel):
     niche: str = "Плиточники"
     limit: int = Field(default=15, ge=1, le=200)
     only_without_website: bool = True
+    skip_solo: bool = False
     resume: bool = True
     headless: bool = True
 
@@ -353,6 +354,7 @@ def _run_scrape_job(req: ScrapeRequest) -> None:
                     only_without_website=req.only_without_website,
                     mark_previous_old=mark_old,
                     niche=niche_name,
+                    skip_solo=req.skip_solo,
                 )
                 if mark_old:
                     cleared_old = True
@@ -455,6 +457,7 @@ def api_list_leads(
     only_new: bool = Query(False),
     only_with_phone: bool = Query(False),
     only_hot: bool = Query(False),
+    only_business: bool = Query(False),
     only_without_website: bool = Query(True),
     entity_type: str = Query(""),
     crm_status: str = Query(""),
@@ -467,6 +470,7 @@ def api_list_leads(
         only_new=only_new,
         only_with_phone=only_with_phone,
         only_hot=only_hot,
+        only_business=only_business,
         entity_type=entity_type,
         crm_status=crm_status,
         assignee=assignee,
@@ -622,6 +626,7 @@ def api_export_xlsx(
     only_new: bool = Query(False),
     only_with_phone: bool = Query(False),
     only_hot: bool = Query(False),
+    only_business: bool = Query(False),
     only_without_website: bool = Query(True),
     entity_type: str = Query(""),
     crm_status: str = Query(""),
@@ -634,6 +639,7 @@ def api_export_xlsx(
         only_new=only_new,
         only_with_phone=only_with_phone,
         only_hot=only_hot,
+        only_business=only_business,
         entity_type=entity_type,
         crm_status=crm_status,
         assignee=assignee,
